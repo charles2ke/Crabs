@@ -13,6 +13,7 @@ an unexpected code, so a broken demo is never published.
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import shutil
@@ -20,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple
 
@@ -104,7 +105,9 @@ def command_line(step: Step) -> str:
     return " ".join(("python -m openclaw --config", CONFIG, *step.args))
 
 
-def record(steps: Sequence[Step] = STEPS, root: Path = ROOT) -> list[str]:
+def record(
+    steps: Sequence[Step] = STEPS, root: Path = ROOT, today: date | None = None
+) -> list[str]:
     """Run the steps in order in a fresh directory; return each one's output."""
     env = dict(
         os.environ,
@@ -115,8 +118,15 @@ def record(steps: Sequence[Step] = STEPS, root: Path = ROOT) -> list[str]:
     )
     outputs: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
-        (Path(tmp) / CONFIG).parent.mkdir(parents=True)
-        shutil.copyfile(root / CONFIG, Path(tmp) / CONFIG)
+        config = json.loads((root / CONFIG).read_text(encoding="utf-8"))
+        today = today or datetime.now(timezone.utc).date()
+        for watch in config["watches"]:
+            for slot in watch["options"]["slots"]:
+                if "in_days" in slot:
+                    slot["date"] = (today + timedelta(days=slot.pop("in_days"))).isoformat()
+        config_path = Path(tmp) / CONFIG
+        config_path.parent.mkdir(parents=True)
+        config_path.write_text(json.dumps(config), encoding="utf-8")
         for step in steps:
             result = subprocess.run(
                 [sys.executable, "-m", "openclaw", "--config", CONFIG, *step.args],
@@ -195,7 +205,7 @@ def build(output: Path, root: Path = ROOT) -> None:
     page = fill(
         template,
         {
-            "demo": render_demo(STEPS, record(STEPS, root)),
+            "demo": render_demo(STEPS, record(STEPS, root, now.date())),
             "config": html.escape((root / CONFIG).read_text(encoding="utf-8").rstrip()),
             "version": html.escape(project_version(root)),
             "recorded": (

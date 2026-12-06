@@ -2,11 +2,14 @@
 
 import html
 import importlib.util
+import json
 import re
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,6 +73,39 @@ class SiteBuildTests(unittest.TestCase):
         self.assertEqual(first_once.args, ("--once",))
         with self.assertRaisesRegex(SystemExit, "exited with 10, expected 0"):
             build_site.record([first_once._replace(exit_code=0)])
+
+    def test_recording_pins_slot_dates_across_utc_midnight(self):
+        config_path = ROOT / build_site.CONFIG
+        original = config_path.read_text(encoding="utf-8")
+        expected = json.loads(original)
+        today = datetime.now(timezone.utc).date()
+        for watch in expected["watches"]:
+            for slot in watch["options"]["slots"]:
+                slot["date"] = (today + timedelta(days=slot.pop("in_days"))).isoformat()
+
+        clock = datetime.combine(today, datetime.min.time(), timezone.utc)
+        run = build_site.subprocess.run
+        calls = 0
+
+        def run_across_midnight(*args, **kwargs):
+            nonlocal calls, clock
+            config = Path(kwargs["cwd"]) / build_site.CONFIG
+            self.assertEqual(json.loads(config.read_text(encoding="utf-8")), expected)
+            result = run(*args, **kwargs)
+            calls += 1
+            if calls == 3:
+                clock += timedelta(days=1)
+            return result
+
+        with patch.object(build_site, "datetime") as mocked_datetime:
+            mocked_datetime.now.side_effect = lambda tz: clock
+            with patch.object(build_site.subprocess, "run", side_effect=run_across_midnight):
+                outputs = build_site.record()
+
+        self.assertEqual(calls, len(build_site.STEPS))
+        self.assertEqual(mocked_datetime.now.call_count, 1)
+        self.assertIn("INFO no new slots found", outputs[3])
+        self.assertEqual(config_path.read_text(encoding="utf-8"), original)
 
     def test_output_and_notes_are_escaped(self):
         step = build_site.STEPS[0]._replace(note="Use `<b>` & <i>it</i>")
