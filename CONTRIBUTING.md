@@ -27,6 +27,23 @@ Tests must be fully offline. Never add live credentials, portal traffic, booking
 automation, seat holds, CAPTCHA/WAF/rate-limit bypasses, or undocumented
 authentication workarounds.
 
+## Demo website
+
+The GitHub Pages site is built from `site/` by `.github/scripts/build_site.py`.
+The script runs the CLI against `examples/dublin.json`, which uses only the
+offline `mock` provider, and records the real session into the page. Preview it
+locally, then open http://127.0.0.1:8000:
+
+```bash
+python .github/scripts/build_site.py _site
+python -m http.server --bind 127.0.0.1 --directory _site
+```
+
+The Pages workflow builds the site on every pull request and publishes it from
+`main`. Publishing requires Settings > Pages > Build and deployment > Source to
+be **GitHub Actions**. Until then, the deploy job fails with that instruction
+instead of competing with the branch build, which publishes the README.
+
 ## Releasing
 
 Open Claw follows semantic versioning. Treat incompatible changes to configuration

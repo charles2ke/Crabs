@@ -1,0 +1,64 @@
+name: Pages
+
+# Builds the demo website from site/ on every pull request, and publishes it to
+# GitHub Pages from main. Publishing requires Settings > Pages > Build and
+# deployment > Source to be "GitHub Actions"; while Pages still builds from a
+# branch, it would publish the README instead.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Supersede in-flight runs for the same PR, but let every deployment from main
+# finish.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Build the site and record the offline demo
+        run: python .github/scripts/build_site.py _site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # A deployment from main is accepted even while Pages builds from the
+      # main branch, and the next branch build would then overwrite it.
+      - name: Check that Pages publishes from GitHub Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type) || {
+            echo "::error::Cannot read the GitHub Pages settings. Enable Pages in Settings > Pages with Source set to GitHub Actions."
+            exit 1
+          }
+          if [ "$build_type" != workflow ]; then
+            echo "::error::GitHub Pages builds from a branch (build_type=$build_type), so it would keep publishing the README. Set Settings > Pages > Build and deployment > Source to GitHub Actions, then re-run this job."
+            exit 1
+          fi
+      - id: deployment
+        uses: actions/deploy-pages@v5

@@ -11,6 +11,10 @@ It is a single dependency-free Python package that runs from a checkout, a cron
 job, or a GitHub Actions schedule. The reference use case is applying from
 Ireland at consulates and visa centres in Dublin.
 
+The [demo website](https://charles2ke.github.io/Crabs/) shows a real, offline
+run of the Dublin quickstart, recorded whenever the site is published from
+`main`.
+
 ## What it does and does not do
 
 | Open Claw does | Open Claw never does |

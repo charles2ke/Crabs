@@ -15,6 +15,10 @@ format. This project follows semantic versioning.
 - The `vfs-global`, `tlscontact`, and `bls-international` adapters accept a
   static `booking_url` option, used as the alert link for a slot whose
   response carries no link of its own.
+- A demo website replaces the rendered README on GitHub Pages. The new Pages
+  workflow builds it from `site/`, with a real offline run of
+  `examples/dublin.json` recorded at build time, and publishes it from `main`
+  once the repository's Pages source is set to GitHub Actions.
 
 ## [1.1.0] - 2026-11-22
 
