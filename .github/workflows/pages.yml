@@ -48,16 +48,18 @@ jobs:
     steps:
       # A deployment from main is accepted even while Pages builds from the
       # main branch, and the next branch build would then overwrite it.
+      # The errors ask for a new run: re-running this one would deploy its old
+      # commit, and the artifact it deploys expires after a day.
       - name: Check that Pages publishes from GitHub Actions
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type) || {
-            echo "::error::Cannot read the GitHub Pages settings. Enable Pages in Settings > Pages with Source set to GitHub Actions."
+            echo "::error::Cannot read the GitHub Pages settings. Enable Pages in Settings > Pages with Source set to GitHub Actions, then start a new run with Actions > Pages > Run workflow on main."
             exit 1
           }
           if [ "$build_type" != workflow ]; then
-            echo "::error::GitHub Pages builds from a branch (build_type=$build_type), so it would keep publishing the README. Set Settings > Pages > Build and deployment > Source to GitHub Actions, then re-run this job."
+            echo "::error::GitHub Pages builds from a branch (build_type=$build_type), so it would keep publishing the README. Set Settings > Pages > Build and deployment > Source to GitHub Actions, then start a new run with Actions > Pages > Run workflow on main."
             exit 1
           fi
       - id: deployment

@@ -42,7 +42,9 @@ python -m http.server --bind 127.0.0.1 --directory _site
 The Pages workflow builds the site on every pull request and publishes it from
 `main`. Publishing requires Settings > Pages > Build and deployment > Source to
 be **GitHub Actions**. Until then, the deploy job fails with that instruction
-instead of competing with the branch build, which publishes the README.
+instead of competing with the branch build, which publishes the README. After
+switching the source, start a new run with Actions > Pages > Run workflow on
+`main`. Re-running a failed run would deploy that run's old commit.
 
 ## Releasing
 
