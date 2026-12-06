@@ -36,20 +36,21 @@
 
   var nav = document.createElement("div");
   nav.className = "step-nav";
-  var previous = navButton("Previous step", -1);
+  var previous = navButton("Previous", "Previous step", -1);
   var position = document.createElement("span");
   position.className = "step-position";
   position.setAttribute("aria-live", "polite");
-  var next = navButton("Next step", 1);
+  var next = navButton("Next", "Next step", 1);
   nav.appendChild(previous);
   nav.appendChild(position);
   nav.appendChild(next);
 
-  function navButton(label, offset) {
+  function navButton(text, label, offset) {
     var button = document.createElement("button");
     button.type = "button";
     button.className = "button";
-    button.textContent = label;
+    button.textContent = text;
+    button.setAttribute("aria-label", label);
     button.addEventListener("click", function () {
       select(current + offset, false);
     });

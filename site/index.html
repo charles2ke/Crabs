@@ -51,7 +51,7 @@
         <p class="provenance">Recorded on <!-- build:recorded --> by the site build, from <!-- build:commit --> (Open Claw <!-- build:version -->). The config uses the offline <code>mock</code> provider, so no portal was contacted. Its slots are dated relative to the recording day, and the <code>example.invalid</code> booking links are placeholders.</p>
         <details class="config">
           <summary>Show the config: <code>examples/dublin.json</code></summary>
-          <pre class="code"><code><!-- build:config --></code></pre>
+          <pre class="code" tabindex="0"><code><!-- build:config --></code></pre>
         </details>
       </div>
     </section>
@@ -114,14 +114,14 @@
           <div>
             <h3>Run the demo yourself</h3>
             <p>Open Claw has no runtime dependencies beyond Python 3.10 or newer. Running from the checkout works, and <code>pip install -e .</code> is optional. The demo config uses the offline <code>mock</code> provider, so the run makes no network requests.</p>
-            <pre class="code"><code>git clone https://github.com/charles2ke/crabs.git
+            <pre class="code" tabindex="0"><code>git clone https://github.com/charles2ke/crabs.git
 cd crabs
 python -m openclaw --config examples/dublin.json --once</code></pre>
           </div>
           <div>
             <h3>Watch a real portal</h3>
             <p>Copy <code>examples/dublin_http.json</code>, <code>dublin_vfs.json</code>, <code>dublin_tls.json</code>, or <code>dublin_bls.json</code> and configure only an endpoint you are entitled to poll. Secrets belong in environment variables, referenced as <code>${VAR}</code>. Then check everything before the first live run:</p>
-            <pre class="code"><code>python -m openclaw --config config.json --validate-config
+            <pre class="code" tabindex="0"><code>python -m openclaw --config config.json --validate-config
 python -m openclaw --config config.json --test-notifiers
 python -m openclaw --config config.json --list-slots</code></pre>
             <p>See <a href="https://github.com/charles2ke/crabs/blob/main/docs/dublin.md">Applying from Dublin</a> for where each Schengen state takes applications, and <a href="https://github.com/charles2ke/crabs/blob/main/docs/scheduling.md">Scheduling</a> to run Open Claw from GitHub Actions, cron, or systemd.</p>

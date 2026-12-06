@@ -375,6 +375,14 @@ h1 {
   font-size: 0.95rem;
 }
 
+@media (max-width: 30rem) {
+  .step-position {
+    flex-basis: 100%;
+    order: -1;
+    text-align: center;
+  }
+}
+
 .provenance {
   max-width: 52rem;
   margin: 1.25rem 0 0;
