@@ -342,6 +342,24 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(len(config.watches), 1)
         self.assertEqual(config.watches[0].options["auth"]["type"], "form")
 
+    def test_load_dublin_visametric_example(self):
+        config = load_config(
+            Path(__file__).resolve().parents[1] / "examples" / "dublin_visametric.json"
+        )
+        self.assertEqual(len(config.watches), 1)
+        watch = config.watches[0]
+        self.assertEqual((watch.provider, watch.country_to), ("visametric", "DE"))
+        requested = []
+
+        def fake_get_json_with_auth(provider, watch, url, headers, auth):
+            requested.append(url)
+            return {"availableDates": []}
+
+        with patch.object(HttpJsonProvider, "_get_json_with_auth", fake_get_json_with_auth):
+            self.assertEqual(get_provider(watch.provider).fetch(watch), [])
+        self.assertEqual(len(requested), 1)
+        self.assertEqual(urlsplit(requested[0]).hostname, "visametric.example.invalid")
+
     def test_dublin_schengen_template_has_one_offline_watch_per_state(self):
         config = load_config(
             Path(__file__).resolve().parents[1] / "examples" / "dublin_schengen.json"

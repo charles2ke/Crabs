@@ -6,6 +6,10 @@ format. This project follows semantic versioning.
 ## [Unreleased]
 
 ### Added
+- `visametric` provider adapter for VisaMetric-style JSON availability
+  endpoints, with offline fixtures and `examples/dublin_visametric.json`. The
+  Germany watch in `examples/dublin_schengen.json` now uses it instead of
+  `http-json`.
 - `docs/dublin.md` lists where each Schengen state takes short-stay visa
   applications from Ireland, with its official booking and information
   websites as checked on 3 December 2026.

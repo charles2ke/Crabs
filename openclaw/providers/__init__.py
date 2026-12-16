@@ -20,6 +20,7 @@ from .http_json import HttpJsonProvider
 from .mock import MockProvider
 from .tlscontact import TlscontactProvider
 from .vfs_global import VfsGlobalProvider
+from .visametric import VisametricProvider
 
 __all__ = [
     "BlsInternationalProvider",
@@ -27,6 +28,7 @@ __all__ = [
     "MockProvider",
     "TlscontactProvider",
     "VfsGlobalProvider",
+    "VisametricProvider",
     "AuthenticationError",
     "ChallengeError",
     "Provider",
