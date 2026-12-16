@@ -101,6 +101,8 @@ def parse_visametric_availability(
         day_seats = coerce_seats(day.get(seats_key), 1)
         day_booking_url = str(day.get(booking_key) or default_booking_url)
         times = day.get(times_key)
+        if times is not None and not isinstance(times, list):
+            raise ProviderError(f"VisaMetric {times_key!r} must be a list")
         if isinstance(times, list):
             for entry in times:
                 if isinstance(entry, str):

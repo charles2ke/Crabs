@@ -389,6 +389,24 @@ class VisametricProviderTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(ProviderError):
                 self.parse(payload)
 
+    def test_times_must_be_a_list_or_null(self):
+        for times in ({"time": "09:30", "quota": 0}, "09:30", 0, False):
+            for times_key in ("times", "appointments"):
+                with self.subTest(times=times, times_key=times_key):
+                    options = {**self.options, "response": {"times_key": times_key}}
+                    payload = {"availableDates": [{"date": "2027-01-07", times_key: times}]}
+                    with self.assertRaisesRegex(ProviderError, "must be a list"):
+                        self.parse(payload, options)
+
+    def test_absent_or_null_times_produce_day_level_slot(self):
+        for day in ({"date": "2027-01-07"}, {"date": "2027-01-07", "times": None}):
+            with self.subTest(day=day):
+                slots = self.parse({"availableDates": [day]})
+                self.assertEqual(len(slots), 1)
+                self.assertIsNone(slots[0].slot_time)
+                self.assertEqual(slots[0].seats, 1)
+        self.assertEqual(self.parse({"availableDates": [{"date": "2027-01-07", "times": []}]}), [])
+
     def test_fetch_builds_query_from_options(self):
         provider = VisametricProvider()
         requested = []
