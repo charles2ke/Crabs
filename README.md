@@ -30,7 +30,7 @@ portal.
 ## Features
 
 - Multiple watches and stdlib-only provider adapters (`mock`, `http-json`,
-  `vfs-global`, `tlscontact`, and `bls-international`).
+  `vfs-global`, `tlscontact`, `bls-international`, and `visametric`).
 - Console, JSON Lines, webhook, Telegram, Slack, Discord, email (SMTP), ntfy,
   and Pushover notifications, with `--test-notifiers` to check them end to end.
 - Opt-in new, disappeared, improved, and provider-health alerts.
@@ -87,8 +87,8 @@ A minimal config is one notifier and one watch:
 ```
 
 For a real portal, copy one of the `examples/dublin_http.json`,
-`examples/dublin_vfs.json`, `examples/dublin_tls.json`, or
-`examples/dublin_bls.json` files and configure
+`examples/dublin_vfs.json`, `examples/dublin_tls.json`,
+`examples/dublin_bls.json`, or `examples/dublin_visametric.json` files and configure
 only an endpoint you are entitled to poll. To find where each Schengen state
 takes applications in Dublin, see [Applying from Dublin](docs/dublin.md);
 `examples/dublin_schengen.json` has one template watch per state that links to

@@ -1,0 +1,17 @@
+{
+  "availableDates": [
+    {
+      "date": "2026-12-07",
+      "times": ["09:30", {"time": "11:15", "quota": 2, "bookingUrl": "https://portal.example.invalid/book?passport=X1234567"}]
+    },
+    {
+      "date": "2026-12-08",
+      "available": false,
+      "times": ["10:00"]
+    },
+    {
+      "date": "2026-12-09",
+      "quota": 0
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "metadata": {
+    "name": "Dublin Schengen slot watch (VisaMetric template)",
+    "notes": "Template only: configure only endpoints you are allowed to access and comply with portal terms and local law."
+  },
+  "poll_interval": 900,
+  "jitter": 180,
+  "earliest": "2026-09-01",
+  "latest": "2027-03-31",
+  "state_file": ".openclaw/dublin-visametric-state.json",
+  "notifiers": [
+    { "type": "console" }
+  ],
+  "watches": [
+    {
+      "country_from": "IE",
+      "country_to": "DE",
+      "city": "Dublin",
+      "visa_category": "short-stay",
+      "provider": "visametric",
+      "options": {
+        "base_url": "https://visametric.example.invalid",
+        "availability_path": "/api/appointments/available-dates",
+        "office_code": "DUBLIN",
+        "service_code": "SCHENGEN_SHORT_STAY",
+        "mission_code": "DEU",
+        "booking_url": "https://ie-appointment.visametric.com/",
+        "headers": {
+          "Accept": "application/json"
+        },
+        "response": {
+          "items_path": "availableDates",
+          "date_key": "date",
+          "date_format": "%Y-%m-%d",
+          "available_key": "available",
+          "times_key": "times",
+          "time_key": "time",
+          "seats_key": "quota",
+          "booking_url_key": "bookingUrl"
+        }
+      }
+    }
+  ]
+}

@@ -112,7 +112,8 @@ in Dublin. Each watch uses the adapter that matches the operator:
 | VFS Global | `vfs-global` |
 | TLScontact | `tlscontact` |
 | BLS International | `bls-international` |
-| Embassy systems, VisaMetric, and email routes | `http-json` |
+| VisaMetric | `visametric` |
+| Embassy systems and email routes | `http-json` |
 
 Every polling endpoint is an `example.invalid` placeholder, and codes such as
 `DUBLIN`, `SCHENGEN_SHORT_STAY`, and `AUT` are placeholders too. Configure only
@@ -130,6 +131,7 @@ Claw never requests it.
   official link.
 - Add headers, authentication, and response mappings from
   `examples/dublin_vfs.json`, `examples/dublin_tls.json`,
-  `examples/dublin_bls.json`, or `examples/dublin_http.json`.
+  `examples/dublin_bls.json`, `examples/dublin_visametric.json`, or
+  `examples/dublin_http.json`.
 - Check the result offline with
   `python -m openclaw --config your.json --validate-config`.

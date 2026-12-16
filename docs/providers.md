@@ -7,6 +7,7 @@
 | `vfs-global` | `base_url`, `availability_path`, `centre_code`, `category_code`, `mission_code` | Permitted JSON availability paths only. |
 | `tlscontact` | `base_url`, `availability_path`, `location_code`, `category_code`, `destination_code` | Permitted JSON calendar paths only. |
 | `bls-international` | `base_url`, `availability_path`, `centre_code`, `category_code`, `mission_code` | Permitted JSON availability paths only. |
+| `visametric` | `base_url`, `availability_path`, `office_code`, `service_code`, `mission_code` | Permitted JSON availability paths only. |
 
 `http-json` supports `headers`, `items_key`, `date_key` (default `date`),
 `date_format` (default `%Y-%m-%d`), `time_key`, `seats_key`, `booking_url`, and
@@ -19,6 +20,19 @@ A slot whose response carries no booking link of its own links to `booking_url`
 when set, such as a portal's public booking page, and otherwise to
 `booking_path` and `booking_query` joined to `base_url`. `booking_url` is only
 shown in alerts; it is never requested.
+
+`visametric` sends `office_code`, `service_code`, optional `sub_category_code`,
+and `mission_code` as the `officeCode`, `serviceCode`, `visaSubCategoryCode`,
+and `missionCode` query parameters; rename them with `office_param`,
+`service_param`, `sub_category_param`, and `mission_param`. By default it reads
+`availableDates`, a list of days each with a `date` and an optional `times`
+list. A time is either a string such as `"09:30"` or an object with `time`,
+`quota` (seats), and `bookingUrl`. A day without `times` is one slot with the
+day's `quota`. Days with `"available": false` are skipped. Override these with
+`response` keys `items_path`, `date_key`, `date_format`, `available_key`,
+`times_key`, `time_key`, `seats_key`, and `booking_url_key`. These defaults are
+placeholders, not a documented VisaMetric API; map them to the endpoint you are
+permitted to poll.
 
 ## Authentication
 
@@ -72,8 +86,8 @@ polling when requested.
 
 ## Rate limits and Retry-After
 
-The HTTP providers (`http-json`, `vfs-global`, `tlscontact`, and
-`bls-international`) raise `RateLimitError`, a `ProviderError` subclass, when a
+The HTTP providers (`http-json`, `vfs-global`, `tlscontact`,
+`bls-international`, and `visametric`) raise `RateLimitError`, a `ProviderError` subclass, when a
 portal answers HTTP 429, or answers HTTP 503 with a `Retry-After` header (even
 an empty or malformed one). This applies to slot requests and to login, CSRF,
 and token requests. A rate-limited login is not retried.

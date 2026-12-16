@@ -16,6 +16,7 @@ from openclaw.providers import (
     RateLimitError,
     TlscontactProvider,
     VfsGlobalProvider,
+    VisametricProvider,
     get_provider,
 )
 from openclaw.providers._portal_common import ensure_no_sign_in_wall, ensure_not_html
@@ -25,6 +26,7 @@ from openclaw.providers.http_json import HttpJsonProvider
 from openclaw.providers.mock import MockProvider
 from openclaw.providers.tlscontact import parse_tls_availability
 from openclaw.providers.vfs_global import parse_vfs_availability
+from openclaw.providers.visametric import parse_visametric_availability
 
 FIXTURES = Path(__file__).parent / "fixtures" / "providers"
 
@@ -40,6 +42,7 @@ class RegistryTests(unittest.TestCase):
         self.assertIsInstance(get_provider("vfs-global"), VfsGlobalProvider)
         self.assertIsInstance(get_provider("tlscontact"), TlscontactProvider)
         self.assertIsInstance(get_provider("bls-international"), BlsInternationalProvider)
+        self.assertIsInstance(get_provider("visametric"), VisametricProvider)
 
     def test_unknown_provider(self):
         with self.assertRaises(ProviderError):
@@ -321,6 +324,108 @@ class BlsProviderTests(unittest.TestCase):
             )
 
 
+class VisametricProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.watch = Watch("IE", "DE", "Dublin", provider="visametric")
+        self.options = {
+            "base_url": "https://portal.example.invalid",
+            "booking_path": "/book",
+            "response": {"items_path": "availableDates"},
+        }
+
+    def parse(self, payload, options=None):
+        return parse_visametric_availability(
+            self.watch,
+            payload,
+            self.options if options is None else options,
+            request_url="https://portal.example.invalid/api",
+        )
+
+    def test_parse_available_slots(self):
+        slots = self.parse(load_fixture("visametric", "available.json"))
+        # The unavailable day and the zero-quota day are skipped.
+        self.assertEqual([(s.slot_date, s.slot_time, s.seats) for s in slots], [
+            (date(2026, 12, 7), "09:30", 1),
+            (date(2026, 12, 7), "11:15", 2),
+        ])
+        self.assertEqual(slots[0].booking_url, "https://portal.example.invalid/book")
+        self.assertIn("passport=%3Credacted%3E", slots[1].booking_url or "")
+
+    def test_parse_day_level_entries_and_custom_mapping(self):
+        payload = {"result": {"days": [{"day": "14/12/2026", "slots": 3}]}}
+        options = {
+            "booking_url": "https://visa.example.invalid/",
+            "response": {
+                "items_path": "result.days",
+                "date_key": "day",
+                "date_format": "%d/%m/%Y",
+                "seats_key": "slots",
+            },
+        }
+        slots = self.parse(payload, options)
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(slots[0].slot_date, date(2026, 12, 14))
+        self.assertIsNone(slots[0].slot_time)
+        self.assertEqual(slots[0].seats, 3)
+        self.assertEqual(slots[0].booking_url, "https://visa.example.invalid/")
+
+    def test_parse_empty(self):
+        self.assertEqual(self.parse(load_fixture("visametric", "empty.json")), [])
+
+    def test_parse_sign_in_required(self):
+        with self.assertRaises(AuthenticationError):
+            self.parse(load_fixture("visametric", "signin.json"))
+
+    def test_parse_challenge(self):
+        with self.assertRaises(ChallengeError):
+            self.parse({"error": "Please complete the CAPTCHA"})
+
+    def test_parse_malformed(self):
+        for payload in (
+            load_fixture("visametric", "malformed.json"),
+            {"availableDates": [{"date": "2026-12-07", "times": [42]}]},
+            {"availableDates": {"date": "2026-12-07"}},
+        ):
+            with self.subTest(payload=payload), self.assertRaises(ProviderError):
+                self.parse(payload)
+
+    def test_fetch_builds_query_from_options(self):
+        provider = VisametricProvider()
+        requested = []
+
+        def fake_get_json_with_auth(watch, url, headers, auth):
+            requested.append((url, headers, auth))
+            return load_fixture("visametric", "empty.json")
+
+        provider._get_json_with_auth = fake_get_json_with_auth  # type: ignore[method-assign]
+        watch = Watch(
+            "IE",
+            "DE",
+            "Dublin",
+            provider="visametric",
+            options={
+                "base_url": "https://portal.example.invalid",
+                "availability_path": "/api/availability",
+                "office_code": "DUBLIN",
+                "service_code": "SCHENGEN",
+                "mission_code": "DEU",
+                "headers": {"Accept": "application/json"},
+            },
+        )
+        self.assertEqual(provider.fetch(watch), [])
+        self.assertEqual(
+            requested,
+            [
+                (
+                    "https://portal.example.invalid/api/availability"
+                    "?officeCode=DUBLIN&serviceCode=SCHENGEN&missionCode=DEU",
+                    {"Accept": "application/json"},
+                    {"type": "none"},
+                )
+            ],
+        )
+
+
 class PartnerBookingUrlTests(unittest.TestCase):
     def test_static_booking_url_is_the_fallback_link(self):
         official = "https://visa.example.invalid/irl/en/fra/"
@@ -329,6 +434,7 @@ class PartnerBookingUrlTests(unittest.TestCase):
             (parse_vfs_availability, "vfs-global", "data.days", 1),
             (parse_tls_availability, "tlscontact", "calendar.days", 0),
             (parse_bls_availability, "bls-international", "availability", 0),
+            (parse_visametric_availability, "visametric", "availableDates", 0),
         )
         for parse, name, items_path, fallback_index in cases:
             with self.subTest(provider=name):
@@ -425,6 +531,17 @@ class AdapterHttpStatusTests(unittest.TestCase):
                     options={"base_url": "https://x.invalid", "availability_path": "/a"},
                 ),
                 "BLS option",
+            ),
+            (
+                VisametricProvider(),
+                Watch(
+                    "IE",
+                    "DE",
+                    "Dublin",
+                    provider="visametric",
+                    options={"base_url": "https://x.invalid", "availability_path": "/a"},
+                ),
+                "VisaMetric option",
             ),
         ]
         for provider, watch, label in watches:
