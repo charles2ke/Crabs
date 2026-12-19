@@ -15,6 +15,10 @@ The [demo website](https://charles2ke.github.io/Crabs/) shows a real, offline
 run of the Dublin quickstart, recorded whenever the site is published from
 `main`.
 
+[![Demo website home page](docs/images/demo-site-home.png)](https://charles2ke.github.io/Crabs/)
+
+[![Demo website: the first run of the Dublin quickstart alerting on new slots](docs/images/demo-site-first-run.png)](https://charles2ke.github.io/Crabs/#demo)
+
 ## What it does and does not do
 
 | Open Claw does | Open Claw never does |
