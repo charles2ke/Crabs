@@ -6,6 +6,7 @@ format. This project follows semantic versioning.
 ## [Unreleased]
 
 ### Added
+- README screenshots of the demo website, in `docs/images/`.
 - `visametric` provider adapter for VisaMetric-style JSON availability
   endpoints, with offline fixtures and `examples/dublin_visametric.json`. The
   Germany watch in `examples/dublin_schengen.json` now uses it instead of
