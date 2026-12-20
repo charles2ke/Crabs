@@ -33,8 +33,8 @@ format. This project follows semantic versioning.
   private certificate authority now fails until that authority is trusted; see
   the Email section of `docs/notifiers.md`.
 - Webhook `headers`, the ntfy access token, and `http-json` `headers` are no
-  longer sent to a server that the request is redirected to. An `http-json`
-  endpoint without `auth` that redirects now receives the request without its
+  longer sent to a server that the request is redirected to. When an `http-json`
+  `url` without `auth` redirects, the redirect is now followed without the
   headers, which typically fails with HTTP 401 or 403; set `url` to the final
   address.
 - `--validate-config` shows a generic webhook URL without its path or query,
@@ -44,11 +44,13 @@ format. This project follows semantic versioning.
 - Credential query parameters are redacted from logs and errors regardless of
   case or separators (`apiKey`, `api-key`, `accessToken`, `client_secret`),
   including signatures and session IDs such as `X-Amz-Signature`, `sig`, and
-  `PHPSESSID`. Personal fields in booking links are matched the same way
-  (`passportNumber`, `firstName`, `date-of-birth`), and phone numbers and
-  given, family, and full names are now included.
+  `PHPSESSID`. Personal fields in booking links are also matched regardless of
+  case or separators (`passportNumber`, `firstName`, `date-of-birth`), but only
+  by their exact names, and phone numbers and given, family, and full names are
+  now included.
 - `http-json` booking links hide personal fields such as passport numbers, as
-  the partner adapters' links already did.
+  the partner adapters' links already did; as with those links, the query
+  string is re-encoded in the process.
 
 ## [1.1.0] - 2026-11-22
 
