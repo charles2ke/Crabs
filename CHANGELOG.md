@@ -25,6 +25,31 @@ format. This project follows semantic versioning.
   `examples/dublin.json` recorded at build time, and publishes it from `main`
   once the repository's Pages source is set to GitHub Actions.
 
+### Security
+- The `email` notifier verifies the SMTP server's certificate and host name for
+  both STARTTLS and implicit TLS (`use_ssl`). Python's SMTP defaults accepted
+  any certificate, so an attacker on the network path could read the SMTP
+  password and alerts. A server whose certificate is self-signed or from a
+  private certificate authority now fails until that authority is trusted; see
+  the Email section of `docs/notifiers.md`.
+- Webhook `headers`, the ntfy access token, and `http-json` `headers` are no
+  longer sent to a server that the request is redirected to. An `http-json`
+  endpoint without `auth` that redirects now receives the request without its
+  headers, which typically fails with HTTP 401 or 403; set `url` to the final
+  address.
+- `--validate-config` shows a generic webhook URL without its path or query,
+  where services such as Zapier embed a secret.
+- On POSIX systems the `file` notifier creates a new alert log owner-only
+  (`0600`), like the state file; an existing file keeps its permissions.
+- Credential query parameters are redacted from logs and errors regardless of
+  case or separators (`apiKey`, `api-key`, `accessToken`, `client_secret`),
+  including signatures and session IDs such as `X-Amz-Signature`, `sig`, and
+  `PHPSESSID`. Personal fields in booking links are matched the same way
+  (`passportNumber`, `firstName`, `date-of-birth`), and phone numbers and
+  given, family, and full names are now included.
+- `http-json` booking links hide personal fields such as passport numbers, as
+  the partner adapters' links already did.
+
 ## [1.1.0] - 2026-11-22
 
 Supersedes the `v1.1` tag: its release run failed the version check because the

@@ -3,7 +3,7 @@
 | Type | Options | Behavior |
 | --- | --- | --- |
 | `console` | none | Human-readable stdout alerts. |
-| `file` | `path` | Appends one JSON object per alert as JSON Lines. |
+| `file` | `path` | Appends one JSON object per alert as JSON Lines; on POSIX systems a new file is created owner-only (`0600`). |
 | `webhook` | `url`, optional `headers`, `timeout` | POSTs structured JSON; HTTP(S) only. |
 | `telegram` | `bot_token`, `chat_id`, `timeout`, `disable_notification` | Telegram Bot API HTML messages. |
 | `slack` | `webhook_url`, optional `username`, `icon_emoji`, `timeout` | Slack incoming webhook with Block Kit sections. |
@@ -15,6 +15,9 @@
 All notifier formats identify `new`, `disappeared`, `improved`, and `health`
 events, plus the `test` event sent by `--test-notifiers`. Webhook and file
 records include `event_type`, `message`, watch identity, timestamp, and slots.
+Webhook `headers` and the ntfy `token` are sent only to the configured address
+and never follow a redirect, so configure the final URL rather than one that
+redirects.
 
 ## Testing notifiers
 
@@ -119,6 +122,14 @@ default on port 587; set `use_ssl` for implicit TLS (usually port 465), which
 disables STARTTLS when `use_tls` is omitted or `null`. Do not set both
 `use_ssl` and `use_tls` to `true`. Set `use_tls` to `false` with `use_ssl` set
 to `false` only for a trusted local relay, because that sends plaintext SMTP.
+
+With either kind of TLS, the server's certificate and host name are checked
+against the certificate authorities Python trusts for HTTPS before anything,
+including credentials, is sent; set `host` to a name on the certificate. For a
+server signed by a private certificate authority, add that authority to the
+system's trusted certificates, or set the `SSL_CERT_FILE` environment variable
+to a bundle that holds the usual authorities plus yours, because it applies to
+every TLS connection Open Claw makes.
 
 ```json
 {"type": "email", "host": "smtp.example.com", "port": 587, "use_tls": true,
