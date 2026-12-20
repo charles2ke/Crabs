@@ -15,9 +15,20 @@ Keep secrets in `${ENV_VAR}` references. Literal password-like fields, Telegram
 bot tokens, Slack and Discord webhook URLs, SMTP passwords, ntfy and Pushover
 tokens, and heartbeat ping URLs are rejected; keep an ntfy topic on the public
 server and a Pushover user key in the environment as well. Diagnostics and
-heartbeat errors show only the ping URL's scheme and host. Authentication state
-remains in memory. Logs redact Telegram tokens, credential query parameters, and
-common personal fields in booking URLs. JSON logging follows the same rules.
+heartbeat errors show only the ping URL's scheme and host, and diagnostics show
+a generic webhook URL without its path or query. Authentication state remains in
+memory. Logs redact Telegram tokens, credential query parameters regardless of
+case or separators (`apiKey`, `api-key`, and `API_KEY` alike), and common
+personal fields in booking URLs, which are also replaced in the booking links
+that `http-json` and the partner adapters put in alerts. JSON logging follows
+the same rules.
+
+Requests verify TLS certificates, and the `email` notifier checks the SMTP
+server's certificate and host name before signing in. Configured headers, such
+as webhook `headers`, the ntfy token, and `http-json` `headers`, are sent only
+to the configured URL and never to a redirect target; authenticated JSON
+requests refuse redirects altogether. On POSIX systems the `file` notifier
+creates its alert log owner-only (`0600`), like the state file.
 
 Use generous polling intervals and jitter, validate configuration offline before
 deployment, protect configuration and state files, and remember that public

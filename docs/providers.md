@@ -11,7 +11,11 @@
 
 `http-json` supports `headers`, `items_key`, `date_key` (default `date`),
 `date_format` (default `%Y-%m-%d`), `time_key`, `seats_key`, `booking_url`, and
-`auth`. Zero-seat entries are ignored.
+`auth`. Zero-seat entries are ignored. `headers` are sent only to `url`: without
+`auth` a redirect is followed without them, and with `auth` a redirect is
+refused, so set `url` to the final address. As with the partner adapters,
+personal fields in booking links, such as `passportNumber` or `email` query
+parameters, are replaced with `<redacted>`.
 
 The partner adapters additionally support `sub_category_code`, static `query`
 and `headers`, `booking_path`/`booking_query`, and a declarative `response`

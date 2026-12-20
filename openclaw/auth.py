@@ -22,18 +22,29 @@ _DELAY_SECONDS = re.compile(r"[0-9]+")
 
 
 DEFAULT_TOKEN_HEADER_FORMAT = "Bearer {token}"
-_SENSITIVE_QUERY_KEYS = {
-    "access_token",
-    "api_key",
+# Matched after normalize_query_key, so "apiKey", "api-key", and "api_key" are equal.
+_SENSITIVE_QUERY_KEYS = {"auth", "authorization", "cookie", "key", "pwd", "session", "sig"}
+_SENSITIVE_QUERY_SUFFIXES = (
     "apikey",
-    "auth",
-    "authorization",
-    "cookie",
-    "key",
+    "credential",
+    "passwd",
     "password",
     "secret",
+    "sessid",
+    "sessionid",
+    "signature",
     "token",
-}
+)
+
+
+def normalize_query_key(key: str) -> str:
+    """Return ``key`` lower-cased without separators, e.g. ``xapikey`` for ``X-Api-Key``."""
+    return re.sub(r"[^a-z0-9]", "", key.lower())
+
+
+def _is_sensitive_query_key(key: str) -> bool:
+    normalized = normalize_query_key(key)
+    return normalized in _SENSITIVE_QUERY_KEYS or normalized.endswith(_SENSITIVE_QUERY_SUFFIXES)
 
 
 def redact_url(url: str) -> str:
@@ -51,7 +62,7 @@ def redact_url(url: str) -> str:
     query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     if query:
         redacted = [
-            (key, "<redacted>" if key.lower() in _SENSITIVE_QUERY_KEYS else value)
+            (key, "<redacted>" if _is_sensitive_query_key(key) else value)
             for key, value in query
         ]
         query_text = urllib.parse.urlencode(redacted, doseq=True)
