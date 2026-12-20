@@ -96,6 +96,8 @@ class HttpJsonProvider(Provider):
         request = urllib.request.Request(url, headers={"Accept": "application/json"})
         for key, value in headers.items():
             # Configured headers may hold an API key, so a redirect target never receives them.
+            # Dropping a same-named default lets a configured Accept win on Python 3.13+.
+            request.remove_header(key.capitalize())
             request.add_unredirected_header(key, value)
         try:
             with urllib.request.urlopen(  # noqa: S310 - scheme validated above

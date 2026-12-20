@@ -83,6 +83,16 @@ class CrossOriginRedirectTests(unittest.TestCase):
         # The default Accept header is not a secret and still follows the redirect.
         self.assertEqual(self.target.received[0].get("accept"), "application/json")
 
+    # Python 3.13+ lets a regular header beat an unredirected one of the same name.
+    def test_configured_content_type_replaces_the_webhook_default(self):
+        headers = {"content-type": "application/cloudevents+json"}
+        WebhookNotifier(self.url, headers=headers).send(self._alert())
+        self._assert_only_origin_received("content-type", "application/cloudevents+json")
+
+    def test_configured_accept_replaces_the_http_json_default(self):
+        HttpJsonProvider()._get_json(self.url, {"ACCEPT": "application/vnd.portal.v2+json"})
+        self._assert_only_origin_received("accept", "application/vnd.portal.v2+json")
+
 
 if __name__ == "__main__":
     unittest.main()

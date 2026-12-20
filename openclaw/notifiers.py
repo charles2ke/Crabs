@@ -81,6 +81,8 @@ def _post_json(
     )
     for key, value in (headers or {}).items():
         # Unredirected headers, such as an access token, are never sent to a redirect target.
+        # Python 3.13+ prefers a same-named regular header, so drop the default first.
+        request.remove_header(key.capitalize())
         request.add_unredirected_header(key, value)
     try:
         with urllib.request.urlopen(  # noqa: S310 - scheme validated by caller
@@ -242,6 +244,8 @@ class WebhookNotifier(Notifier):
         )
         for key, value in self.headers.items():
             # Custom headers often carry a secret, so a redirect target never receives them.
+            # Dropping a same-named default lets a configured Content-Type win on Python 3.13+.
+            request.remove_header(key.capitalize())
             request.add_unredirected_header(key, value)
         try:
             with urllib.request.urlopen(  # noqa: S310 - scheme validated in __init__
