@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import abc
+import functools
 import hashlib
 import html
 import json
 import math
 import re
 import smtplib
+import ssl
 import sys
 import urllib.error
 import urllib.parse
@@ -78,7 +80,8 @@ def _post_json(
         url, data=body, headers={"Content-Type": "application/json"}
     )
     for key, value in (headers or {}).items():
-        request.add_header(key, value)
+        # Unredirected headers, such as an access token, are never sent to a redirect target.
+        request.add_unredirected_header(key, value)
     try:
         with urllib.request.urlopen(  # noqa: S310 - scheme validated by caller
             request, timeout=timeout
@@ -193,6 +196,8 @@ class FileNotifier(Notifier):
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            # Owner-only, like the state file; an existing file keeps its mode.
+            self.path.touch(mode=0o600, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record) + "\n")
         except OSError as exc:
@@ -236,7 +241,8 @@ class WebhookNotifier(Notifier):
             self.url, data=body, headers={"Content-Type": "application/json"}
         )
         for key, value in self.headers.items():
-            request.add_header(key, value)
+            # Custom headers often carry a secret, so a redirect target never receives them.
+            request.add_unredirected_header(key, value)
         try:
             with urllib.request.urlopen(  # noqa: S310 - scheme validated in __init__
                 request, timeout=self.timeout
@@ -606,7 +612,12 @@ class EmailNotifier(Notifier):
         self.subject_prefix = subject_prefix
         self.timeout = _validate_timeout(timeout, "email")
         if smtp_factory is None:
-            smtp_factory = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+            # Without a context, smtplib accepts any certificate for implicit TLS.
+            smtp_factory = (
+                functools.partial(smtplib.SMTP_SSL, context=ssl.create_default_context())
+                if use_ssl
+                else smtplib.SMTP
+            )
         self.smtp_factory = smtp_factory
 
     def send(self, alert: Alert) -> None:
@@ -621,7 +632,8 @@ class EmailNotifier(Notifier):
         try:
             with self.smtp_factory(self.host, self.port, timeout=self.timeout) as client:
                 if self.use_tls:
-                    client.starttls()
+                    # Verify the certificate and hostname before sending credentials.
+                    client.starttls(context=ssl.create_default_context())
                 if self.username and self.password:
                     client.login(self.username, self.password)
                 client.send_message(message)

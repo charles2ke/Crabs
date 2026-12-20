@@ -37,7 +37,7 @@ from ..auth import (
     requested_delay,
 )
 from ..models import Slot, Watch
-from ._portal_common import CHALLENGE_HINT, looks_like_challenge
+from ._portal_common import CHALLENGE_HINT, looks_like_challenge, redact_booking_url
 from .base import (
     AuthenticationError,
     ChallengeError,
@@ -95,7 +95,8 @@ class HttpJsonProvider(Provider):
 
         request = urllib.request.Request(url, headers={"Accept": "application/json"})
         for key, value in headers.items():
-            request.add_header(key, value)
+            # Configured headers may hold an API key, so a redirect target never receives them.
+            request.add_unredirected_header(key, value)
         try:
             with urllib.request.urlopen(  # noqa: S310 - scheme validated above
                 request, timeout=self.timeout
@@ -242,12 +243,13 @@ class HttpJsonProvider(Provider):
             if time_key and item.get(time_key):
                 slot_time = str(item[time_key])
 
+            link = item.get("url") or booking_url
             slots.append(
                 Slot(
                     watch=watch,
                     slot_date=slot_date,
                     slot_time=slot_time,
-                    booking_url=item.get("url") or booking_url,
+                    booking_url=redact_booking_url(str(link)) if link else None,
                     seats=seats,
                 )
             )

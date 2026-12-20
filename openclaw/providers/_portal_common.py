@@ -7,7 +7,7 @@ import urllib.parse
 from datetime import date, datetime
 from typing import Any, Mapping
 
-from ..auth import redact_url
+from ..auth import normalize_query_key, redact_url
 from ..models import Slot, Watch
 from .base import AuthenticationError, ChallengeError, ProviderError, RateLimitError
 
@@ -34,20 +34,29 @@ CHALLENGE_HINT = (
     "manually"
 )
 
+# Matched exactly after normalize_query_key, so "passportNumber" equals "passport_number".
+# These links are what people open, so a broader match could break a booking link.
 _PII_QUERY_KEYS = {
     "applicant",
     "application",
-    "application_id",
-    "application_number",
+    "applicationid",
+    "applicationnumber",
+    "birthdate",
     "dob",
-    "date_of_birth",
+    "dateofbirth",
     "email",
-    "first_name",
+    "emailaddress",
+    "familyname",
+    "firstname",
+    "fullname",
+    "givenname",
     "lastname",
-    "last_name",
+    "mobile",
     "name",
     "passport",
-    "passport_number",
+    "passportnumber",
+    "phone",
+    "phonenumber",
     "reference",
     "surname",
 }
@@ -114,7 +123,7 @@ def redact_booking_url(url: str | None) -> str | None:
 
     query_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     redacted = [
-        (key, "<redacted>" if key.lower() in _PII_QUERY_KEYS else value)
+        (key, "<redacted>" if normalize_query_key(key) in _PII_QUERY_KEYS else value)
         for key, value in query_pairs
     ]
     query_text = urllib.parse.urlencode(redacted, doseq=True)

@@ -330,6 +330,25 @@ class CliTests(unittest.TestCase):
         self.assertIn("heartbeat endpoint=https://hc-ping.example.invalid\n", output.getvalue())
         self.assertNotIn("0f3c-token", output.getvalue())
 
+    def test_inventory_shows_only_the_webhook_host(self):
+        with TemporaryDirectory() as tmp:
+            path = write_config(
+                tmp,
+                notifiers=[
+                    {
+                        "type": "webhook",
+                        "url": "https://hooks.example.invalid:8443/catch/123/hook-secret",
+                    }
+                ],
+            )
+            with redirect_stdout(io.StringIO()) as output:
+                code = main(["--config", str(path), "--validate-config"])
+        self.assertEqual(code, EXIT_NO_SLOTS)
+        self.assertIn(
+            "notifier webhook endpoint=https://hooks.example.invalid:8443\n", output.getvalue()
+        )
+        self.assertNotIn("hook-secret", output.getvalue())
+
     def test_list_slots_prints_matches_without_alerting_or_saving(self):
         with TemporaryDirectory() as tmp:
             path = write_config(

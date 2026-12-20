@@ -19,7 +19,11 @@ from openclaw.providers import (
     VisametricProvider,
     get_provider,
 )
-from openclaw.providers._portal_common import ensure_no_sign_in_wall, ensure_not_html
+from openclaw.providers._portal_common import (
+    ensure_no_sign_in_wall,
+    ensure_not_html,
+    redact_booking_url,
+)
 from openclaw.providers.base import AuthenticationError, ChallengeError
 from openclaw.providers.bls_international import parse_bls_availability
 from openclaw.providers.http_json import HttpJsonProvider
@@ -190,6 +194,25 @@ class HttpJsonProviderTests(unittest.TestCase):
         provider = self._provider({"dates": [{"date": "14-09-2026"}]})
         with self.assertRaises(ProviderError):
             provider.fetch(self._watch())
+
+    def test_booking_links_hide_personal_fields(self):
+        payload = {
+            "dates": [
+                {"date": "2026-09-14", "url": "https://book.invalid/s?passportNumber=X1&centre=DUB"},
+                {"date": "2026-09-15"},
+                {"date": "2026-09-16", "url": 42},
+            ]
+        }
+        provider = self._provider(payload)
+        slots = provider.fetch(self._watch(booking_url="https://book.invalid/?Email=a@b.invalid"))
+        self.assertEqual(
+            [slot.booking_url for slot in slots],
+            [
+                "https://book.invalid/s?passportNumber=%3Credacted%3E&centre=DUB",
+                "https://book.invalid/?Email=%3Credacted%3E",
+                "42",
+            ],
+        )
 
 
 class VfsProviderTests(unittest.TestCase):
@@ -474,6 +497,17 @@ class PartnerBookingUrlTests(unittest.TestCase):
                 self.assertTrue(
                     links[1 - fallback_index].startswith("https://portal.example.invalid/book?")
                 )
+
+    def test_personal_fields_are_matched_in_any_spelling_but_only_exactly(self):
+        url = redact_booking_url(
+            "https://book.invalid/?firstName=Ann&date-of-birth=2000-01-01&PHONE=1"
+            "&centreName=Dublin&username=ann"
+        )
+        self.assertEqual(
+            url,
+            "https://book.invalid/?firstName=%3Credacted%3E&date-of-birth=%3Credacted%3E"
+            "&PHONE=%3Credacted%3E&centreName=Dublin&username=ann",
+        )
 
 
 class AdapterHttpStatusTests(unittest.TestCase):

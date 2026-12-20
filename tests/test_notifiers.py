@@ -2,7 +2,10 @@
 
 import io
 import json
+import os
 import smtplib
+import ssl
+import stat
 import unittest
 import urllib.error
 import urllib.parse
@@ -98,6 +101,23 @@ class OriginalNotifierTests(unittest.TestCase):
         self.assertEqual(records[0]["event_type"], "new")
         self.assertEqual(records[0]["watch"], make_alert().watch.label)
         self.assertIn("2 seat(s)", records[0]["slots"][0])
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_file_is_created_owner_only(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "logs" / "alerts.jsonl"
+            FileNotifier(path).send(make_alert())
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_existing_file_keeps_its_mode(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "alerts.jsonl"
+            path.touch()
+            path.chmod(0o640)
+            FileNotifier(path).send(make_alert())
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+            self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 1)
 
     def test_webhook_payload_and_timeout(self):
         with patch("urllib.request.urlopen", return_value=FakeResponse()) as urlopen:
@@ -225,11 +245,13 @@ class DiscordNotifierTests(unittest.TestCase):
 class FakeSMTP:
     instances = []
 
-    def __init__(self, host, port, timeout=None):
+    def __init__(self, host, port, timeout=None, context=None):
         self.host = host
         self.port = port
         self.timeout = timeout
+        self.context = context
         self.started_tls = False
+        self.tls_context = None
         self.login_args = None
         self.messages = []
         FakeSMTP.instances.append(self)
@@ -240,8 +262,9 @@ class FakeSMTP:
     def __exit__(self, *args):
         return None
 
-    def starttls(self):
+    def starttls(self, context=None):
         self.started_tls = True
+        self.tls_context = context
 
     def login(self, username, secret):
         self.login_args = (username, secret)
@@ -273,6 +296,32 @@ class EmailNotifierTests(unittest.TestCase):
         self.assertIn("1 new Schengen slot(s)", message["Subject"])
         self.assertTrue(message["Subject"].startswith("[Open Claw]"))
         self.assertIn("2026-09-14 09:20", message.get_content())
+
+    def test_starttls_verifies_the_server_certificate(self):
+        EmailNotifier(
+            "smtp.invalid",
+            ["applicant@example.invalid"],
+            sender="openclaw@example.invalid",
+            smtp_factory=FakeSMTP,
+        ).send(make_alert())
+        context = FakeSMTP.instances[0].tls_context
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
+    def test_implicit_tls_verifies_the_server_certificate(self):
+        with patch("smtplib.SMTP_SSL", FakeSMTP):
+            notifier = EmailNotifier(
+                "smtp.invalid",
+                ["applicant@example.invalid"],
+                sender="openclaw@example.invalid",
+                port=465,
+                use_ssl=True,
+            )
+        notifier.send(make_alert())
+        context = FakeSMTP.instances[0].context
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        self.assertFalse(FakeSMTP.instances[0].started_tls)
 
     def test_validates_settings(self):
         base = dict(sender="a@b.invalid", smtp_factory=FakeSMTP)

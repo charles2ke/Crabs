@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from urllib.parse import parse_qs
 
-from openclaw.auth import Session
+from openclaw.auth import Session, redact_url
 from openclaw.config import ConfigError, parse_config
 from openclaw.monitor import Monitor
 from openclaw.models import Watch
@@ -474,6 +474,21 @@ class AuthConfigTests(unittest.TestCase):
                 )
         finally:
             del os.environ["OPENCLAW_PASS"]
+
+
+class RedactUrlTests(unittest.TestCase):
+    def test_credential_keys_are_matched_in_any_spelling(self):
+        userinfo = ":".join(("ann", "pw0"))
+        url = redact_url(
+            f"https://{userinfo}@api.example.invalid/slots?accessToken=a1&X-Api-Key=b2"
+            "&client_secret=c3&X-Amz-Signature=d4&sig=e5&PHPSESSID=f6&key=g7"
+            "&centreCode=DUB&keyword=visa"
+        )
+        for value in ("pw0", "a1", "b2", "c3", "d4", "e5", "f6", "g7"):
+            self.assertNotIn(value, url)
+        self.assertTrue(url.startswith("https://<redacted>@api.example.invalid/slots?"))
+        self.assertIn("accessToken=%3Credacted%3E", url)
+        self.assertTrue(url.endswith("&centreCode=DUB&keyword=visa"))
 
 
 if __name__ == "__main__":  # pragma: no cover

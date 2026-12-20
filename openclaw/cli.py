@@ -265,13 +265,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     return EXIT_NO_SLOTS
 
 
-def _endpoint(value: object) -> str:
+def _endpoint(value: object, *, path: bool = True) -> str:
     """Return a diagnostic endpoint with credentials and query secrets removed."""
     url = redact_url(str(value))
     parsed = urllib.parse.urlsplit(url)
     if not parsed.scheme or not parsed.netloc:
         return url
-    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path if path else "", "", "")
+    )
 
 
 def _print_inventory(config: Config) -> None:
@@ -298,7 +300,8 @@ def _print_inventory(config: Config) -> None:
             endpoint = PUSHOVER_API_URL
         else:
             endpoint = spec.get("url") or spec.get("path")
-        detail = f" endpoint={_endpoint(endpoint)}" if endpoint else ""
+        # A generic webhook shows no path: services such as Zapier put the secret there.
+        detail = f" endpoint={_endpoint(endpoint, path=kind != 'webhook')}" if endpoint else ""
         print(f"notifier {kind}{detail}")
     if config.heartbeat:
         # Only scheme and host: the ping URL path is the secret.
