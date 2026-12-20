@@ -8,6 +8,7 @@ import hashlib
 import html
 import json
 import math
+import os
 import re
 import smtplib
 import ssl
@@ -198,9 +199,12 @@ class FileNotifier(Notifier):
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            # Owner-only, like the state file; an existing file keeps its mode.
-            self.path.touch(mode=0o600, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as handle:
+            with open(
+                self.path,
+                "a",
+                encoding="utf-8",
+                opener=lambda path, flags: os.open(path, flags, 0o600),
+            ) as handle:
                 handle.write(json.dumps(record) + "\n")
         except OSError as exc:
             raise NotifierError(f"cannot write alert to {self.path}: {exc}") from exc

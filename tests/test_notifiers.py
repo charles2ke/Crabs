@@ -119,6 +119,35 @@ class OriginalNotifierTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
             self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 1)
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_rotated_file_is_created_owner_only(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "alerts.jsonl"
+            rotated = Path(tmp) / "alerts.jsonl.1"
+            path.write_text("previous alert\n", encoding="utf-8")
+            real_open = os.open
+
+            def rotate_then_open(name, flags, mode=0o777):
+                path.rename(rotated)
+                self.assertEqual(
+                    flags & (os.O_CREAT | os.O_APPEND | os.O_WRONLY),
+                    os.O_CREAT | os.O_APPEND | os.O_WRONLY,
+                )
+                self.assertEqual(mode, 0o600)
+                return real_open(name, flags, mode)
+
+            previous_umask = os.umask(0)
+            try:
+                with patch("os.open", side_effect=rotate_then_open) as opener:
+                    FileNotifier(path).send(make_alert())
+                opener.assert_called_once()
+            finally:
+                os.umask(previous_umask)
+
+            self.assertEqual(rotated.read_text(encoding="utf-8"), "previous alert\n")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 1)
+
     def test_webhook_payload_and_timeout(self):
         with patch("urllib.request.urlopen", return_value=FakeResponse()) as urlopen:
             WebhookNotifier("https://hook.invalid/path", timeout=7).send(make_alert())
