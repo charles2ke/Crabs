@@ -191,6 +191,32 @@ scheduled workflow.
 `python -m openclaw --help` lists every flag together with usage examples and
 the exit-code table.
 
+## Deployment and readiness
+
+The CLI loads a JSON configuration, polls providers, compares results with
+local state, and sends changes through configured notifiers. Deploy it as a
+scheduled one-shot job or a long-running process; see
+[scheduling](docs/scheduling.md). Use separate configuration, state paths,
+credentials, and schedules for development, staging, and production. Keep
+secrets in environment variables or the scheduler's secret store, not in
+configuration files; see [security guidance](docs/security.md).
+
+Production readiness depends on the deployment and is not certified by this
+repository. In particular:
+
+- Runtime uses only the Python standard library. Development tools are pinned
+  and Dependabot is configured, but transitive build and development
+  dependencies are not locked and builds have not been verified reproducible.
+- CI runs tests, mypy, and package builds on pull requests, but does not enforce
+  a coverage threshold or run a dedicated linter or dependency audit. CodeQL
+  and secret-scanning availability and alerts must be checked in repository
+  settings; a clean source tree does not establish that history is secret-free.
+- JSON logs, persisted statistics, and an optional heartbeat are available.
+  Centralized metrics, error tracking, and deployment-specific monitoring must
+  be configured separately.
+- Network timeouts, retry handling, and state locking are implemented, but
+  graceful shutdown and production load limits have not been verified.
+
 ## Documentation
 
 - [Configuration and CLI](docs/configuration.md)
