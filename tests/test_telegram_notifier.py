@@ -5,7 +5,12 @@ from datetime import date, datetime, timedelta, timezone
 from openclaw.config import parse_config
 from openclaw.models import Alert, Slot, Watch
 from openclaw.monitor import Monitor
-from openclaw.notifiers import NotifierError, TelegramNotifier, redact_telegram_token
+from openclaw.notifiers import (
+    NotifierError,
+    TelegramNotifier,
+    build_notifier,
+    redact_telegram_token,
+)
 from openclaw.providers.base import ProviderError
 
 
@@ -44,6 +49,25 @@ def make_alert(slots, watch=None):
 
 
 class TelegramNotifierTests(unittest.TestCase):
+    def test_timeout_must_be_positive_and_finite(self):
+        for timeout in (0, -1, float("nan"), float("inf"), float("-inf"), "bad", None):
+            with self.subTest(timeout=timeout):
+                with self.assertRaises(NotifierError):
+                    TelegramNotifier(TOKEN, "chat-1", timeout=timeout)
+                with self.assertRaises(NotifierError):
+                    build_notifier(
+                        {
+                            "type": "telegram",
+                            "bot_token": TOKEN,
+                            "chat_id": "chat-1",
+                            "timeout": timeout,
+                        }
+                    )
+
+        notifier = TelegramNotifier(TOKEN, "chat-1", timeout=3.5)
+        self.assertEqual(notifier.timeout, 3.5)
+        self.assertEqual(notifier.session.timeout, 3.5)
+
     def test_formats_single_slot_payload(self):
         watch = Watch("IE", "FR", "Dublin", "short-stay")
         alert = make_alert(
