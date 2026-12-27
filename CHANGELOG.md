@@ -5,6 +5,9 @@ format. This project follows semantic versioning.
 
 ## [Unreleased]
 
+### Fixed
+- Reject non-positive and non-finite Telegram notifier timeouts during configuration.
+
 ### Added
 - README screenshots of the demo website, in `docs/images/`.
 - `visametric` provider adapter for VisaMetric-style JSON availability

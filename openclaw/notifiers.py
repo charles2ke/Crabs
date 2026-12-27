@@ -281,12 +281,12 @@ class TelegramNotifier(Notifier):
     ) -> None:
         self.bot_token = bot_token
         self.chat_id = chat_id
-        self.timeout = timeout
+        self.timeout = _validate_timeout(timeout, "telegram")
         self.disable_notification = disable_notification
         if session is None:
             from .auth import Session
 
-            session = Session(timeout=timeout)
+            session = Session(timeout=self.timeout)
         self.session = session
         self.sleeper = sleeper
         self.message_limit = message_limit
