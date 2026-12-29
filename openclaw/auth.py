@@ -59,7 +59,7 @@ def is_sensitive_query_key(key: str) -> bool:
     return (
         normalized in _SENSITIVE_QUERY_KEYS
         or normalized.endswith(_SENSITIVE_QUERY_SUFFIXES)
-        or bool(re.search(r"[-_]key$", key, re.IGNORECASE))
+        or normalized.endswith("key")
     )
 
 

@@ -371,14 +371,16 @@ def _refuse_secrets(url: str) -> None:
     if "?" in fragment:
         fragment_route, fragment_query = fragment.split("?", 1)
         values += urllib.parse.parse_qsl(
-            fragment_route.replace(";", "&"), keep_blank_values=True
+            "&".join(field for field in re.split(r"[;&]", fragment_route) if "=" in field),
+            keep_blank_values=True,
         )
         values += urllib.parse.parse_qsl(
             fragment_query.replace(";", "&"), keep_blank_values=True
         )
     elif fragment:
         values += urllib.parse.parse_qsl(
-            fragment.replace(";", "&"), keep_blank_values=True
+            "&".join(field for field in re.split(r"[;&]", fragment) if "=" in field),
+            keep_blank_values=True,
         )
     if "@" in parsed.netloc or any(
         (is_sensitive_query_key(key) or normalize_query_key(key).endswith("key"))

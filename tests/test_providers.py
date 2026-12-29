@@ -549,6 +549,15 @@ class PartnerBookingUrlTests(unittest.TestCase):
             "#/book?centreKey=DUB&firstName=%3Credacted%3E&filter=x;y",
         )
 
+    def test_partner_key_spellings_are_removed_from_booking_links(self):
+        self.assertEqual(
+            redact_booking_url(
+                "https://book.invalid/?partnerKey=secret&partner_key=secret"
+                "&partner-key=secret&centreKey=DUB#/book?partnerKey=secret&sort_key=date"
+            ),
+            "https://book.invalid/?centreKey=DUB#/book?sort_key=date",
+        )
+
     def test_hash_route_with_equals_and_semicolon_credentials(self):
         self.assertEqual(
             redact_booking_url("https://book.invalid/#/token=page;token=secret"),

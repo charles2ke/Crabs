@@ -62,6 +62,8 @@ class UrlValidationTests(unittest.TestCase):
             "https://example.invalid/#/slots?auth=secret",
             "https://example.invalid/#/slots?authorization=secret",
             "https://example.invalid/#/book;token=secret?centreKey=DUB",
+            "https://example.invalid/#/turkey;auth=secret",
+            "https://example.invalid/#/book/turkey?auth=secret",
         ):
             with self.subTest(url=url):
                 with self.assertRaisesRegex(ValueError, "contains a secret"):
@@ -71,6 +73,8 @@ class UrlValidationTests(unittest.TestCase):
         for url in (
             "https://example.invalid/#section",
             "https://example.invalid/#/slots",
+            "https://example.invalid/#/turkey",
+            "https://example.invalid/#/book/turkey?lang=en",
             "https://example.invalid/#/slots?region=ie",
             "https://example.invalid/#/slots?api_key=${OPENCLAW_API_KEY}",
             "https://example.invalid/#/slots?api_key=${OPENCLAW_API_KEY};region=ie",

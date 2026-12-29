@@ -759,6 +759,13 @@ class Monitor:
 
         Done when sending, so held and retried alerts show the current state.
         """
+        alert = dataclasses.replace(
+            alert,
+            slots=tuple(
+                dataclasses.replace(slot, booking_url=redact_booking_url(slot.booking_url))
+                for slot in alert.slots
+            ),
+        )
         if alert.event_type not in ("new", "improved") or not alert.slots:
             return alert
         watch = alert.watch
@@ -1142,7 +1149,7 @@ class Monitor:
                 {
                     "date": slot.slot_date.isoformat(),
                     "time": slot.slot_time,
-                    "booking_url": slot.booking_url,
+                    "booking_url": redact_booking_url(slot.booking_url),
                     "seats": slot.seats,
                 }
                 for slot in alert.slots

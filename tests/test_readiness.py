@@ -306,6 +306,45 @@ class CalendarTests(MonitorCase):
         self.assertIn("1 of 1 ready", self.collector.alerts[0].message)
         self.assertIn("BEGIN:VCALENDAR", self.collector.alerts[0].calendar)
 
+    def test_legacy_pending_url_is_redacted_before_retry_and_calendar_enrichment(self):
+        monitor = self.monitor(make_config(top={"calendar": True}))
+        raw_url = (
+            "https:" + "//ann:pass@" + "book.invalid/slot"
+            "?email=ann@example.invalid&token=hidden&centreKey=DUB"
+        )
+        safe_url = (
+            "https://book.invalid/slot?email=%3Credacted%3E&centreKey=DUB"
+        )
+        monitor.state.meta["pending_alerts"] = [{
+            "watch": LABEL,
+            "event_type": "new",
+            "created_at": NOW.isoformat(),
+            "message": None,
+            "slots": [{
+                "date": SOON,
+                "time": "09:20",
+                "booking_url": raw_url,
+                "seats": 1,
+            }],
+        }]
+
+        self.collector.fail = True
+        monitor._flush_pending(NOW, [])
+        retry = monitor.state.meta["pending_alerts"][0]
+        self.assertEqual(retry["slots"][0]["booking_url"], safe_url)
+        self.assertNotIn("ann:pass", str(retry))
+        self.assertNotIn("hidden", str(retry))
+        self.assertNotIn("ann@example.invalid", str(retry))
+
+        self.collector.fail = False
+        monitor._flush_pending(NOW, [])
+        alert = self.collector.alerts[0]
+        self.assertEqual(alert.slots[0].booking_url, safe_url)
+        self.assertIn(safe_url, alert.calendar.replace("\r\n ", ""))
+        self.assertNotIn("ann:pass", alert.calendar)
+        self.assertNotIn("hidden", alert.calendar)
+        self.assertNotIn("ann@example.invalid", alert.calendar)
+
 
 class HistoryTests(MonitorCase):
     def test_records_openings_after_the_first_poll(self):

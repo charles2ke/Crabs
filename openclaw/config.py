@@ -94,15 +94,86 @@ def missing_env_vars(value: Any) -> tuple[str, ...]:
 def _expand_env(value: Any) -> Any:
     """Replace ``${VAR}`` placeholders in strings with environment values.
 
-    This keeps API keys and webhook URLs out of committed config files.
+    Placeholders in URL query and fragment values are URL-encoded. A whole URL
+    placeholder and placeholders in other configuration values keep their
+    ordinary environment-expansion semantics.
     """
-    if isinstance(value, str):
+    def expand(item: Any, *, is_url: bool = False, skip_urls: bool = False) -> Any:
+        if isinstance(item, str):
+            if is_url:
+                return _expand_url_env(item)
+            return ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), ""), item)
+        if isinstance(item, list):
+            return [expand(child, skip_urls=skip_urls) for child in item]
+        if isinstance(item, dict):
+            result = {}
+            for key, child in item.items():
+                in_non_url_mapping = skip_urls or str(key).lower() in {
+                    "query",
+                    "booking_query",
+                    "headers",
+                    "fields",
+                    "body",
+                }
+                normalized_key = str(key).lower()
+                key_is_url = not in_non_url_mapping and (
+                    normalized_key == "url"
+                    or normalized_key.endswith("_url")
+                    or normalized_key in {"availability_path", "booking_path"}
+                )
+                result[key] = expand(
+                    child, is_url=key_is_url, skip_urls=in_non_url_mapping
+                )
+            return result
+        return item
+
+    return expand(value)
+
+
+def _expand_url_env(value: str) -> str:
+    """Expand URL templates without letting a query value add URL delimiters."""
+    if ENV_ONLY_PATTERN.fullmatch(value):
         return ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), ""), value)
-    if isinstance(value, list):
-        return [_expand_env(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _expand_env(item) for key, item in value.items()}
-    return value
+
+    def expand_text(text: str) -> str:
+        return ENV_PATTERN.sub(lambda match: os.environ.get(match.group(1), ""), text)
+
+    prefix, hash_mark, fragment = value.partition("#")
+    before_query, question_mark, query = prefix.partition("?")
+
+    def expand_query(text: str) -> str:
+        fields = re.split(r"([&;])", text)
+        for index in range(0, len(fields), 2):
+            key, equals, field_value = fields[index].partition("=")
+            if equals:
+                fields[index] = expand_text(key) + equals + ENV_PATTERN.sub(
+                    lambda match: urllib.parse.quote(
+                        os.environ.get(match.group(1), ""), safe=""
+                    ),
+                    field_value,
+                )
+            else:
+                fields[index] = ENV_PATTERN.sub(
+                    lambda match: os.environ.get(match.group(1), ""), key
+                )
+        return "".join(fields)
+
+    if question_mark:
+        query = expand_query(query)
+    if hash_mark:
+        if "?" in fragment:
+            fragment_route, fragment_query = fragment.split("?", 1)
+            fragment = expand_query(fragment_route) + "?" + expand_query(fragment_query)
+        elif "=" in fragment:
+            fragment = expand_query(fragment)
+        else:
+            fragment = expand_text(fragment)
+
+    return (
+        expand_text(before_query)
+        + (question_mark + query if question_mark else "")
+        + (hash_mark + fragment if hash_mark else "")
+    )
 
 
 def _parse_date(raw: Any, label: str) -> date | None:

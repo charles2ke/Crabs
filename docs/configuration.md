@@ -110,6 +110,13 @@ for how they behave.
 Any `${VAR}` string is expanded from the environment. Password-like auth fields,
 Telegram bot tokens, Slack and Discord webhook URLs, SMTP passwords, ntfy and
 Pushover tokens, and the heartbeat URL must use a whole-value placeholder.
+In URL fields and the partner providers' relative `availability_path` and
+`booking_path` templates, placeholders embedded in query or fragment values are
+percent-encoded as values, so environment contents cannot introduce extra
+parameters or fragment delimiters. Placeholders in hosts, paths, and fragment
+routes expand normally; a whole URL placeholder is expanded unchanged.
+Placeholders in ordinary settings, headers, form mappings, and query-mapping
+values retain normal expansion.
 
 ## CLI
 
