@@ -973,6 +973,58 @@ class CommandTests(unittest.TestCase):
         code, output = self.run_cli("--watch", "fr", "--untick", "photos")
         self.assertIn("[ ] photos", output)
 
+    def test_checklist_command_urls_are_redacted(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["watches"][0]["checklist"] = [
+            {
+                "id": "passport",
+                "title": "Passport",
+                "url": (
+                    "https:" + "//${ITEM_USER}:${ITEM_PASS}@item.example/apply"
+                    "?api_key=${ITEM_KEY}&email=${ITEM_EMAIL}&centreKey=DUB"
+                ),
+            },
+            {"id": "broken-link", "title": "Broken link", "url": "https://[broken.example/path"},
+        ]
+        data["watches"][0]["info_url"] = (
+            "https:" + "//${GUIDE_USER}:${GUIDE_PASS}@guide.example/info"
+            "?token=${GUIDE_TOKEN}&phone=${GUIDE_PHONE}&lang=en"
+        )
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+
+        environment = {
+            "ITEM_USER": "item-user",
+            "ITEM_PASS": "item-pass",
+            "ITEM_KEY": "item-secret",
+            "ITEM_EMAIL": "ann@example.invalid",
+            "GUIDE_USER": "guide-user",
+            "GUIDE_PASS": "guide-pass",
+            "GUIDE_TOKEN": "guide-secret",
+            "GUIDE_PHONE": "5551234",
+        }
+        commands = (
+            ("--checklist",),
+            ("--watch", "FR", "--tick", "passport"),
+            ("--watch", "FR", "--untick", "passport"),
+        )
+        with patch.dict("os.environ", environment):
+            for args in commands:
+                with self.subTest(args=args):
+                    code, output = self.run_cli(*args)
+                    self.assertEqual(code, EXIT_NO_SLOTS)
+                    self.assertIn(
+                        "https://item.example/apply?email=%3Credacted%3E&centreKey=DUB",
+                        output,
+                    )
+                    self.assertIn(
+                        "Official guidance: https://guide.example/info"
+                        "?phone=%3Credacted%3E&lang=en",
+                        output,
+                    )
+                    self.assertNotIn("https://[broken.example/path", output)
+                    for secret in environment.values():
+                        self.assertNotIn(secret, output)
+
     def test_editing_before_the_first_poll_keeps_bootstrap_working(self):
         self.run_cli("--watch", "FR", "--tick", "photos")
         self.run_cli("--watch", "FR", "--tick", "insurance")

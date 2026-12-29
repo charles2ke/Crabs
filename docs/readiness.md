@@ -53,6 +53,8 @@ python -m openclaw --watch FR --untick photos
 Alerts then say how many items are ready on the date of the first slot listed,
 name up to five that are not, and link the watch's `info_url`, which should be
 the official page for that destination.
+Checklist commands also print item and guidance links after removing URL
+credentials and redacting sensitive query values.
 
 - **It is a reminder, not a check.** Open Claw does not look at documents. The
   official page decides what you need.

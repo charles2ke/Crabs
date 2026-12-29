@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from openclaw.cli import EXIT_CONFIG_ERROR, EXIT_NO_SLOTS, main
 from openclaw.config import ConfigError, missing_env_vars
-from openclaw.wizard import NOTIFIERS, PROVIDERS, _provider_options, run_wizard
+from openclaw.wizard import NOTIFIERS, PROVIDERS, _provider_options, _url, run_wizard
 
 NOTIFIER_QUESTIONS = {
     "SMTP server": "smtp.example.org",
@@ -50,6 +50,35 @@ class PortalBaseUrlTests(unittest.TestCase):
         options = _provider_options(answers, said.append, "vfs-global")
         self.assertEqual(options["base_url"], "https://portal.invalid/base")
         self.assertEqual(sum("cannot contain query" in line for line in said), 2)
+
+
+class UrlValidationTests(unittest.TestCase):
+    def test_hash_route_fragment_query_credentials_are_refused(self):
+        for url in (
+            "https://example.invalid/#/slots?api_key=secret",
+            "https://example.invalid/#/slots?subscription-key=secret",
+            "https://example.invalid/#/slots?filter=all;api_key=secret",
+            "https://example.invalid/#/slots?api_key=${PART}secret",
+            "https://example.invalid/#/slots?auth=secret",
+            "https://example.invalid/#/slots?authorization=secret",
+            "https://example.invalid/#/book;token=secret?centreKey=DUB",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaisesRegex(ValueError, "contains a secret"):
+                    _url(url)
+
+    def test_hash_route_fragment_and_environment_placeholders_are_preserved(self):
+        for url in (
+            "https://example.invalid/#section",
+            "https://example.invalid/#/slots",
+            "https://example.invalid/#/slots?region=ie",
+            "https://example.invalid/#/slots?api_key=${OPENCLAW_API_KEY}",
+            "https://example.invalid/#/slots?api_key=${OPENCLAW_API_KEY};region=ie",
+            "https://example.invalid/#/slots?auth=${OPENCLAW_AUTH}",
+            "https://example.invalid/#/slots?authorization=${OPENCLAW_AUTHORIZATION}",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(_url(url), url)
 
 
 class WizardTests(unittest.TestCase):

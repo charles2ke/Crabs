@@ -365,9 +365,21 @@ def _refuse_secrets(url: str) -> None:
     wrong guess only asks the user to use a variable.
     """
     parsed = urllib.parse.urlsplit(url)
-    values = urllib.parse.parse_qsl(parsed.query.replace(";", "&")) + urllib.parse.parse_qsl(
-        parsed.fragment.replace(";", "&")
-    )
+    values = urllib.parse.parse_qsl(parsed.query.replace(";", "&"), keep_blank_values=True)
+
+    fragment = parsed.fragment
+    if "?" in fragment:
+        fragment_route, fragment_query = fragment.split("?", 1)
+        values += urllib.parse.parse_qsl(
+            fragment_route.replace(";", "&"), keep_blank_values=True
+        )
+        values += urllib.parse.parse_qsl(
+            fragment_query.replace(";", "&"), keep_blank_values=True
+        )
+    elif fragment:
+        values += urllib.parse.parse_qsl(
+            fragment.replace(";", "&"), keep_blank_values=True
+        )
     if "@" in parsed.netloc or any(
         (is_sensitive_query_key(key) or normalize_query_key(key).endswith("key"))
         and not ENV_PATTERN.fullmatch(value)

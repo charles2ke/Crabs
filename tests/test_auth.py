@@ -521,6 +521,17 @@ class RedactUrlTests(unittest.TestCase):
         self.assertIn("region=ie", url)
         self.assertIn("centreKey=DUB", url)
 
+    def test_routing_keys_are_preserved_without_exposing_other_key_parameters(self):
+        url = redact_url(
+            "https://example.invalid/?centre_key=DUB&center-key=PAR&sort_key=date"
+            "&partner_key=hidden&api_key=secret"
+        )
+        self.assertIn("centre_key=DUB", url)
+        self.assertIn("center-key=PAR", url)
+        self.assertIn("sort_key=date", url)
+        self.assertIn("partner_key=%3Credacted%3E", url)
+        self.assertIn("api_key=%3Credacted%3E", url)
+
     def test_fragment_secrets_are_redacted_without_destroying_routes(self):
         with patch.dict(os.environ, {"BOOKING_SECRET": "hidden-fragment"}):
             config = parse_config({"watches": [{

@@ -531,8 +531,9 @@ class PartnerBookingUrlTests(unittest.TestCase):
 
     def test_booking_routes_and_non_sensitive_query_values_are_preserved(self):
         url = (
-            "https://book.invalid/visit?centreKey=DUB&filter=a;b;token&encoded=a%3Bb"
-            "#/book/choose?centreKey=PAR&filter=x;y"
+            "https://book.invalid/visit?centreKey=DUB&centre_key=DUB&sort_key=date"
+            "&filter=a;b;token&encoded=a%3Bb"
+            "#/book/choose?centreKey=PAR&centre_key=PAR&sort_key=time&filter=x;y"
         )
         self.assertEqual(redact_booking_url(url), url)
 

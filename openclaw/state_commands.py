@@ -18,6 +18,7 @@ from .config import Config, ConfigError
 from .locking import FileLock, LockError
 from .models import Watch
 from .monitor import SeenStore, resume_watch, snooze_watch
+from .providers._portal_common import redact_booking_url
 
 #: Openings printed per watch by ``--history``.
 MAX_LISTED_OPENINGS = 20
@@ -192,11 +193,14 @@ def print_checklists(config: Config, watches: Iterable[Watch]) -> None:
                 line += f" (expires {expires.isoformat()})"
             if status == readiness.EXPIRES:
                 line += f" - {status.upper()}"
-            if item.url:
-                line += f" - {item.url}"
+            item_url = redact_booking_url(item.url)
+            if item_url:
+                line += f" - {item_url}"
             print(line)
         if watch.info_url:
-            print(f"  Official guidance: {watch.info_url}")
+            info_url = redact_booking_url(watch.info_url)
+            if info_url:
+                print(f"  Official guidance: {info_url}")
 
 
 def _next_slot_date(store: SeenStore, watch: Watch, today: date) -> date | None:
