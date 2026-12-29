@@ -11,7 +11,9 @@ from zoneinfo import ZoneInfo
 
 from .models import Slot, Watch
 
-MAX_EVENTS = 500
+MAX_OPENINGS = 500
+#: Slots kept per opening, soonest first; the rest are only counted.
+MAX_SLOTS_PER_OPENING = 20
 MAX_AGE = timedelta(days=365)
 #: Fewer separate openings than this say nothing about a pattern.
 MIN_BATCHES = 5
@@ -28,6 +30,11 @@ class Opening:
 
     seen: datetime
     slots: tuple[tuple[date, str | None, int], ...]
+    more: int = 0
+
+    @property
+    def total(self) -> int:
+        return len(self.slots) + self.more
 
 
 def record(
@@ -53,17 +60,24 @@ def record(
         return
     known = set(entry["open"])
     events = [item for item in _events(entry) if _is_recent(item, now)]
-    events.extend(
+    added = sorted(
+        (slot for key, slot in current.items() if key not in known),
+        key=lambda slot: (slot.slot_date, slot.slot_time or ""),
+    )
+    new_events: list[dict[str, Any]] = [
         {
             "seen": now.isoformat(),
             "date": slot.slot_date.isoformat(),
             "time": slot.slot_time,
             "seats": slot.seats,
         }
-        for key, slot in current.items()
-        if key not in known
-    )
-    entry["events"] = events[-MAX_EVENTS:]
+        for slot in added[:MAX_SLOTS_PER_OPENING]
+    ]
+    if len(added) > MAX_SLOTS_PER_OPENING:
+        new_events[0]["more"] = len(added) - MAX_SLOTS_PER_OPENING
+    events.extend(new_events)
+    kept = set(list(dict.fromkeys(str(item["seen"]) for item in events))[-MAX_OPENINGS:])
+    entry["events"] = [item for item in events if str(item["seen"]) in kept]
     entry["open"] = sorted(current)
 
 
@@ -89,6 +103,7 @@ def openings(meta: Mapping[str, Any], watch: Watch) -> list[Opening]:
     """Return the recorded openings of ``watch``, newest first."""
     zone = _zone(watch)
     batches: dict[datetime, list[tuple[date, str | None, int]]] = {}
+    more: Counter[datetime] = Counter()
     for item in _events(_entry(meta, watch.label)):
         try:
             seen = datetime.fromisoformat(str(item["seen"])).astimezone(zone)
@@ -98,11 +113,13 @@ def openings(meta: Mapping[str, Any], watch: Watch) -> list[Opening]:
                 str(raw_time) if raw_time else None,
                 int(item.get("seats", 1)),
             )
+            extra = int(item.get("more", 0))
         except (KeyError, TypeError, ValueError):
             continue
         batches.setdefault(seen, []).append(slot)
+        more[seen] += extra
     return [
-        Opening(seen, tuple(sorted(slots, key=lambda slot: (slot[0], slot[1] or ""))))
+        Opening(seen, tuple(sorted(slots, key=lambda slot: (slot[0], slot[1] or ""))), more[seen])
         for seen, slots in sorted(batches.items(), key=lambda pair: pair[0], reverse=True)
     ]
 
@@ -151,7 +168,7 @@ def slot_text(slot: tuple[date, str | None, int]) -> str:
 
 def opening_text(opening: Opening, limit: int = 5) -> str:
     text = ", ".join(slot_text(slot) for slot in opening.slots[:limit])
-    more = len(opening.slots) - limit
+    more = opening.total - min(limit, len(opening.slots))
     return f"{text} and {more} more" if more > 0 else text
 
 
@@ -203,7 +220,7 @@ def render_html(meta: Mapping[str, Any], watches: Iterable[Watch], now: datetime
         if found:
             rows = "\n".join(
                 f"<tr><td>{opening.seen:%a %Y-%m-%d %H:%M}</td>"
-                f"<td>{len(opening.slots)}</td>"
+                f"<td>{opening.total}</td>"
                 f"<td>{html.escape(opening_text(opening, 10))}</td></tr>"
                 for opening in found
             )

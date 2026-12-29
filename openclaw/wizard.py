@@ -12,7 +12,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from .auth import redact_url
+from .auth import is_sensitive_query_key, normalize_query_key
 from .config import ENV_PATTERN, ConfigError, parse_config
 from .notifiers import NotifierError, build_notifier
 
@@ -45,8 +45,6 @@ NOTIFIERS: tuple[tuple[str, str, dict[str, Any]], ...] = (
     ("webhook", "your own JSON webhook", {"url": "${OPENCLAW_WEBHOOK_URL}"}),
     ("file", "append to a JSON Lines file", {"path": ".openclaw/alerts.jsonl"}),
 )
-
-_ENV_QUERY_VALUE = re.compile(r"[^=&?#]+=\$\{\w+\}")
 
 Ask = Callable[[str], str]
 Say = Callable[[str], None]
@@ -333,8 +331,18 @@ def _url(answer: str) -> str:
 
 
 def _refuse_secrets(url: str) -> None:
-    """Refuse a URL holding a password or key, unless it is a ``${VAR}`` reference."""
-    if "redacted" in redact_url(_ENV_QUERY_VALUE.sub("", url)):
+    """Refuse a URL holding a password or key, unless it is a ``${VAR}`` reference.
+
+    Broader than log redaction: any name ending in "key" counts, because a
+    wrong guess only asks the user to use a variable.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    values = urllib.parse.parse_qsl(parsed.query) + urllib.parse.parse_qsl(parsed.fragment)
+    if "@" in parsed.netloc or any(
+        (is_sensitive_query_key(key) or normalize_query_key(key).endswith("key"))
+        and not ENV_PATTERN.fullmatch(value)
+        for key, value in values
+    ):
         raise ValueError(
             "That address contains a secret. Put it in an environment variable and "
             "write, for example, ?api_key=${OPENCLAW_API_KEY}."

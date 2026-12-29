@@ -91,6 +91,9 @@ class WizardTests(unittest.TestCase):
                 "ftp://example.invalid/slots",
                 "https://" + "user:pw" + "@example.invalid/slots",
                 "https://example.invalid/slots?api_key=secret",
+                "https://example.invalid/slots?subscription-key=secret",
+                "https://example.invalid/slots?api_key=${PART}secret",
+                "https://example.invalid/slots#token=secret",
                 "https://example.invalid/slots?api_key=${OPENCLAW_API_KEY}",
             ],
         )
@@ -99,7 +102,7 @@ class WizardTests(unittest.TestCase):
             "https://example.invalid/slots?api_key=${OPENCLAW_API_KEY}",
         )
         self.assertEqual(self.validate(), EXIT_NO_SLOTS)
-        self.assertEqual(sum("contains a secret" in line for line in self.said), 2)
+        self.assertEqual(sum("contains a secret" in line for line in self.said), 5)
 
     def test_invalid_answers_are_asked_again(self):
         data = self.run_wizard(

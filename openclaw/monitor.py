@@ -95,10 +95,26 @@ class SeenStore:
         self.save()
 
     def forget_watch(self, watch_label: str) -> None:
-        """Forget the alerted slots of one watch, so open ones alert again."""
+        """Forget the alerted slots of one watch, so open ones alert again.
+
+        Entries from the oldest state format have no watch until its next poll.
+        They might belong to this one, and a repeated alert beats a missed one.
+        """
         self._seen = {
-            key: entry for key, entry in self._seen.items() if entry.get("watch") != watch_label
+            key: entry
+            for key, entry in self._seen.items()
+            if entry.get("watch") not in (None, watch_label)
         }
+
+    def label_slots(self, slots: Iterable[Slot], watch_label: str) -> None:
+        """Assign entries from the oldest state format to the watch offering them."""
+        for slot in slots:
+            entry = self._seen.get(slot.key)
+            if entry is not None and entry.get("watch") is None:
+                self._seen[slot.key] = {
+                    "watch": watch_label,
+                    "date": slot.slot_date.isoformat(),
+                }
 
     def prune(
         self,
@@ -247,16 +263,46 @@ def snooze_watch(store: SeenStore, label: str, until: datetime | None) -> None:
     if not isinstance(records, dict):
         records = store.meta["snoozed"] = {}
     records[label] = {"until": until.isoformat() if until else None}
-    pending = store.meta.get("pending_alerts")
-    if isinstance(pending, list):
-        store.meta["pending_alerts"] = [
-            item for item in pending if not (isinstance(item, dict) and item.get("watch") == label)
-        ]
+    _restore_best_date(store, label, _drop_pending(store, label))
     store.forget_watch(label)
     waitlists = store.meta.get("waitlist")
     if isinstance(waitlists, dict):
         waitlists.pop(label, None)
     _rearm_health_warning(store, label)
+
+
+def _drop_pending(store: SeenStore, label: str) -> list[dict[str, Any]]:
+    """Remove and return the queued alerts of watch ``label``."""
+    pending = store.meta.get("pending_alerts")
+    if not isinstance(pending, list):
+        return []
+    dropped = [item for item in pending if isinstance(item, dict) and item.get("watch") == label]
+    store.meta["pending_alerts"] = [item for item in pending if item not in dropped]
+    return dropped
+
+
+def _restore_best_date(
+    store: SeenStore, label: str, dropped: Iterable[Mapping[str, Any]]
+) -> None:
+    """Let slots of dropped ``improved`` alerts count as improved again.
+
+    They were all earlier than the best date before them, so the day after the
+    latest one is never later than that date.
+    """
+    best = store.meta.get("best_dates")
+    if not isinstance(best, dict) or label not in best:
+        return
+    dates = []
+    for item in dropped:
+        if item.get("event_type") != "improved":
+            continue
+        for slot in item.get("slots") or ():
+            try:
+                dates.append(date.fromisoformat(str(slot["date"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+    if dates:
+        best[label] = (max(dates) + timedelta(days=1)).isoformat()
 
 
 def resume_watch(store: SeenStore, label: str) -> bool:
@@ -464,6 +510,8 @@ class Monitor:
         alerts: list[Alert] = []
         available_keys: list[str] = []
         failed_watch_labels: list[str] = []
+        # Watches may share a label, and so a history, when only their portal differs.
+        offers: dict[str, tuple[Watch, list[Slot]]] = {}
         bootstrapping = self.bootstrap and self.state.cold
         now = self.clock()
         # One cut-off for the whole cycle: slots before it are neither alerted
@@ -525,12 +573,13 @@ class Monitor:
                 )
                 continue
 
-            history.record(self.state.meta, watch, offered, now, today)
+            offers.setdefault(watch.label, (watch, []))[1].extend(offered)
             slots = self.filter_slots(watch, offered, today)
             available_keys.extend(slot.key for slot in slots)
             warning = self._record_health(watch, now, slots=slots)
             if warning:
                 self._deliver_health(warning, alerts, snoozed)
+            self.state.label_slots(slots, watch.label)
             fresh = [slot for slot in slots if slot.key not in self.state]
             previous = self._previous_slots(watch)
             current_keys = {slot.key for slot in slots}
@@ -584,6 +633,9 @@ class Monitor:
             # Record fresh slots even when "new" alerts are disabled or held.
             self.state.add_slots(fresh, watch.label)
 
+        for label, (watch, offered) in offers.items():
+            if label not in failed_watch_labels:
+                history.record(self.state.meta, watch, offered, now, today)
         self.state.prune(available_keys, failed_watch_labels, today=today)
         self.state.cold = False
         self.failed_watches = failed_watch_labels
@@ -621,15 +673,17 @@ class Monitor:
         if not isinstance(previous, dict):
             previous = {}
         records[watch.label] = {"open": status.open, "position": status.position}
-        self.state.save()
         before = previous.get("position")
-        if status.open and previous.get("open") is not True:
+        # Queued news is out of date once anything changes; replace it.
+        unsent = previous != records[watch.label] and bool(_drop_pending(self.state, watch.label))
+        self.state.save()
+        if status.open and (unsent or previous.get("open") is not True):
             message = "the waitlist is open"
             if status.position is not None:
                 message += f" (position {status.position})"
-        elif status.position is not None and status.position != before:
+        elif status.position is not None and (unsent or status.position != before):
             message = f"position is now {status.position}"
-            if before is not None:
+            if before is not None and not unsent:
                 message += f" (was {before})"
         else:
             LOGGER.info("no waitlist change for %s", watch.label)

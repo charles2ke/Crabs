@@ -21,7 +21,9 @@ python -m openclaw --init --config paris.json  # or another path
 
 The wizard asks for the countries, city, provider, notifier, and filters,
 checks the result, and writes it. It makes no network requests and does not ask
-for secrets: it writes `${VAR}` references and lists the variables to set.
+for secrets: it writes `${VAR}` references and lists the variables to set. It
+refuses an address with a login or a key in its query, but it cannot recognise a
+secret inside a path, so use a `${VAR}` there yourself.
 `--validate-config` reports an error until they are set.
 
 ## Document checklist
@@ -85,7 +87,8 @@ python -m openclaw --watch FR --resume
 
 A snoozed watch is still polled and its history still recorded, but it sends no
 alerts, including health warnings, and its queued alerts are dropped. Slots
-that are still open when it wakes are alerted then. `--stats` shows
+that are still open when it wakes are alerted then. With only `improved` in
+`alert_on`, that means slots better than the best one already announced. `--stats` shows
 `snoozed_until=`.
 
 These commands and `--tick` change the state file, so they exit `4` while
@@ -112,7 +115,9 @@ Open Claw records when slots appear, before your filters are applied. The first
 poll is only a baseline. After five openings, `--history` also shows the
 weekdays and hours they appeared most often. This describes the past and
 predicts nothing, and times are only as precise as your poll interval. It keeps
-the last 365 days, and at most 500 openings, per watch.
+the last 365 days, and at most 500 openings, per watch, with the 20 soonest
+slots of each opening; the rest are counted. Watches with the same country, city,
+and visa category share one history.
 
 The HTML page is a single file with no scripts, booking links, traveller names,
 or checklist details, so it can be published on any static host. It does show

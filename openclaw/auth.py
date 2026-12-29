@@ -42,7 +42,7 @@ def normalize_query_key(key: str) -> str:
     return re.sub(r"[^a-z0-9]", "", key.lower())
 
 
-def _is_sensitive_query_key(key: str) -> bool:
+def is_sensitive_query_key(key: str) -> bool:
     normalized = normalize_query_key(key)
     return normalized in _SENSITIVE_QUERY_KEYS or normalized.endswith(_SENSITIVE_QUERY_SUFFIXES)
 
@@ -62,7 +62,7 @@ def redact_url(url: str) -> str:
     query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     if query:
         redacted = [
-            (key, "<redacted>" if _is_sensitive_query_key(key) else value)
+            (key, "<redacted>" if is_sensitive_query_key(key) else value)
             for key, value in query
         ]
         query_text = urllib.parse.urlencode(redacted, doseq=True)

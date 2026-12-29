@@ -205,9 +205,14 @@ def _next_slot_date(store: SeenStore, watch: Watch, today: date) -> date | None:
     return min((day for day in dates if day >= today), default=None)
 
 
+def _unique(watches: Iterable[Watch]) -> list[Watch]:
+    """Return one watch per label: watches that share a label share a history."""
+    return list({watch.label: watch for watch in watches}.values())
+
+
 def print_history(config: Config, watches: Iterable[Watch]) -> None:
     store = SeenStore(config.state_file)
-    for watch in watches:
+    for watch in _unique(watches):
         if watch.mode == "waitlist":
             print(f"{watch.label}: waitlists have no slot history")
             continue
@@ -229,7 +234,7 @@ def print_history(config: Config, watches: Iterable[Watch]) -> None:
 def write_history_page(config: Config, watches: Iterable[Watch], path: Path) -> None:
     """Write the history page atomically, so a web server never sees half a page."""
     store = SeenStore(config.state_file)
-    slot_watches = [watch for watch in watches if watch.mode != "waitlist"]
+    slot_watches = [watch for watch in _unique(watches) if watch.mode != "waitlist"]
     page = history.render_html(store.meta, slot_watches, datetime.now(timezone.utc))
     temporary = path.with_name(path.name + ".tmp")
     try:

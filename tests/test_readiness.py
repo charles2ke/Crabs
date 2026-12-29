@@ -259,12 +259,31 @@ class HistoryTests(MonitorCase):
         monitor = self.monitor(make_config())
         monitor.run_once()
         self.now += timedelta(hours=1)
-        many = [slot(SOON, f"{n // 60:02d}:{n % 60:02d}") for n in range(history.MAX_EVENTS + 10)]
-        monitor.config = make_config(many)
+        monitor.config = make_config([slot(LATER)])
         monitor.run_once()
-        self.assertEqual(
-            len(monitor.state.meta["history"][LABEL]["events"]), history.MAX_EVENTS
-        )
+        self.now += timedelta(hours=1)
+        many = [slot(SOON, f"{n // 60:02d}:{n % 60:02d}") for n in range(600)]
+        monitor.config = make_config([slot(LATER), *many])
+        monitor.run_once()
+        watch = monitor.config.watches[0]
+        found = history.openings(monitor.state.meta, watch)
+        self.assertEqual([opening.total for opening in found], [600, 1])
+        self.assertEqual(len(found[0].slots), history.MAX_SLOTS_PER_OPENING)
+        self.assertTrue(history.opening_text(found[0]).endswith("and 595 more"))
+        with patch.object(history, "MAX_OPENINGS", 1):
+            self.now += timedelta(hours=1)
+            monitor.config = make_config([slot("2030-03-01")])
+            monitor.run_once()
+        self.assertEqual(len(history.openings(monitor.state.meta, watch)), 1)
+
+    def test_watches_sharing_a_label_share_one_history(self):
+        first, second = make_config([slot(SOON)]), make_config([slot(LATER)])
+        both = dataclasses.replace(first, watches=(*first.watches, *second.watches))
+        monitor = self.monitor(both)
+        for _ in range(3):
+            self.now += timedelta(hours=1)
+            monitor.run_once()
+        self.assertEqual(history.openings(monitor.state.meta, both.watches[0]), [])
 
     def test_when_to_check_needs_enough_data(self):
         watch = Watch("IE", "FR", "Dublin")
@@ -328,7 +347,56 @@ class SnoozeTests(MonitorCase):
         self.assertEqual(self.events(), ["health"])
 
 
+    def test_improvement_held_before_a_snooze_alerts_afterwards(self):
+        extra = {"alert_on": ["improved"]}
+        monitor = self.monitor(make_config([slot(LATER)], **extra))
+        monitor.run_once()
+        quiet = {"start": "09:00", "end": "10:00", "timezone": "UTC"}
+        slots = [slot(LATER), slot(SOON)]
+        monitor.config = make_config(slots, top={"quiet_hours": quiet}, **extra)
+        monitor.run_once()
+        self.assertEqual(len(monitor.state.meta["pending_alerts"]), 1)
+        snooze_watch(monitor.state, LABEL, NOW + timedelta(hours=12))
+        self.now += timedelta(hours=13)
+        monitor.run_once()
+        monitor.run_once()
+        self.assertEqual(self.events(), ["improved"])
+        self.assertEqual([s.slot_date for s in self.collector.alerts[0].slots], [date(2030, 2, 5)])
+
+    def test_slots_from_the_oldest_state_format_alert_after_a_snooze(self):
+        config = make_config([slot(SOON)])
+        key = Slot(config.watches[0], date(2030, 2, 5)).key
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "state.json")
+            path.write_text(json.dumps([key]), encoding="utf-8")
+            monitor = self.monitor(dataclasses.replace(config, state_file=path))
+            snooze_watch(monitor.state, LABEL, NOW + timedelta(hours=1))
+            self.now += timedelta(hours=2)
+            monitor.run_once()
+        self.assertEqual(self.events(), ["new"])
+
+
 class WaitlistTests(MonitorCase):
+    def test_held_alert_is_replaced_and_dropped_when_untrue(self):
+        quiet = {"quiet_hours": {"start": "22:00", "end": "07:00", "timezone": "UTC"}}
+
+        def poll(hour, **status):
+            self.now = NOW.replace(hour=hour)
+            monitor.config = make_config(mode="waitlist", options={"waitlist": status}, top=quiet)
+            monitor.run_once()
+            return [alert.message for alert in self.collector.alerts]
+
+        monitor = self.monitor(make_config())
+        poll(23, open=True, position=9)
+        poll(23, open=True, position=8)
+        sent = poll(12, open=True, position=8)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("is open (position 8)", sent[0])
+        poll(23, open=False)
+        poll(23, open=True)
+        poll(23, open=False)
+        self.assertEqual(len(poll(12, open=False)), 1)
+
     def poll(self, monitor, **status):
         monitor.config = make_config(mode="waitlist", options={"waitlist": status})
         before = len(self.collector.alerts)
