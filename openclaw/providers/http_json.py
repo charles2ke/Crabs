@@ -17,6 +17,9 @@ Expected ``options``::
       "seats_key": "available",      # optional
       "booking_url": "https://example.org/book"
     }
+
+A watch in ``waitlist`` mode instead reads ``"waitlist": {"open_key": "list.open",
+"position_key": "list.position"}`` (dotted paths) from the same endpoint.
 """
 
 from __future__ import annotations
@@ -36,8 +39,13 @@ from ..auth import (
     redact_url,
     requested_delay,
 )
-from ..models import Slot, Watch
-from ._portal_common import CHALLENGE_HINT, looks_like_challenge, redact_booking_url
+from ..models import Slot, WaitlistStatus, Watch
+from ._portal_common import (
+    CHALLENGE_HINT,
+    looks_like_challenge,
+    parse_waitlist,
+    redact_booking_url,
+)
 from .base import (
     AuthenticationError,
     ChallengeError,
@@ -60,6 +68,14 @@ class HttpJsonProvider(Provider):
 
     def fetch(self, watch: Watch) -> list[Slot]:
         options = dict(watch.options)
+        items = self._extract_items(self._payload(watch), options.get("items_key"))
+        return self._build_slots(watch, items, options)
+
+    def fetch_waitlist(self, watch: Watch) -> WaitlistStatus:
+        return parse_waitlist(self._payload(watch), watch.options.get("waitlist"))
+
+    def _payload(self, watch: Watch) -> Any:
+        options = dict(watch.options)
         url = options.get("url")
         if not url:
             raise ProviderError(f"watch {watch.label} is missing the 'url' option")
@@ -67,11 +83,8 @@ class HttpJsonProvider(Provider):
         headers = options.get("headers") or {}
         auth = options.get("auth") or {"type": "none"}
         if str(auth.get("type", "none")).lower() == "none":
-            payload = self._get_json(url, headers)
-        else:
-            payload = self._get_json_with_auth(watch, url, headers, auth)
-        items = self._extract_items(payload, options.get("items_key"))
-        return self._build_slots(watch, items, options)
+            return self._get_json(url, headers)
+        return self._get_json_with_auth(watch, url, headers, auth)
 
     def _session_for(self, watch: Watch, auth: dict[str, Any]) -> Session:
         key = "|".join(

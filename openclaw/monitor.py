@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -14,11 +15,12 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
-from . import heartbeat
+from . import calendar_invite, heartbeat, history, readiness
 from .config import Config
-from .models import Alert, Slot, Watch
+from .models import Alert, Slot, WaitlistStatus, Watch, parse_slot_time
 from .notifiers import Notifier, NotifierError, build_notifier
 from .providers import ChallengeError, ProviderError, RateLimitError, get_provider
+from .providers._portal_common import redact_booking_url
 from .providers.base import Provider
 
 LOGGER = logging.getLogger("openclaw")
@@ -58,7 +60,9 @@ class SeenStore:
                 self._seen = _parse_state(data)
                 if isinstance(data, dict) and isinstance(data.get("_openclaw"), dict):
                     self.meta = dict(data["_openclaw"])
-                self.cold = False
+                # A state file made by a command such as --tick, before any
+                # poll, is still a cold start for --bootstrap.
+                self.cold = self.meta.pop("cold", False) is True
 
     def __contains__(self, key: str) -> bool:
         return key in self._seen
@@ -90,6 +94,12 @@ class SeenStore:
         )
         self.save()
 
+    def forget_watch(self, watch_label: str) -> None:
+        """Forget the alerted slots of one watch, so open ones alert again."""
+        self._seen = {
+            key: entry for key, entry in self._seen.items() if entry.get("watch") != watch_label
+        }
+
     def prune(
         self,
         valid_keys: Iterable[str],
@@ -115,10 +125,10 @@ class SeenStore:
         self._seen = kept
         self.save()
 
-    def save(self) -> None:
-        """Write the state file atomically."""
+    def save(self) -> bool:
+        """Write the state file atomically; return whether it was written."""
         if not self.path:
-            return
+            return False
         data: dict[str, Any] = {key: self._seen[key] for key in sorted(self._seen)}
         if self.meta:
             data["_openclaw"] = self.meta
@@ -140,6 +150,8 @@ class SeenStore:
             os.replace(tmp_path, self.path)
         except OSError:
             LOGGER.warning("cannot persist state file %s", self.path)
+            return False
+        return True
 
 
 def _parse_state(data: object) -> dict[str, dict[str, str | None]]:
@@ -198,6 +210,74 @@ def paused_until(store: SeenStore, label: str, now: datetime) -> datetime | None
         return None
 
 
+def is_snoozed(store: SeenStore, label: str, now: datetime) -> bool:
+    """True while watch ``label`` is acknowledged or snoozed."""
+    record = _snooze_record(store, label)
+    if record is None:
+        return False
+    if record.get("until") is None:
+        return True
+    try:
+        return datetime.fromisoformat(str(record["until"])) > now
+    except (TypeError, ValueError):
+        return False
+
+
+def _snooze_record(store: SeenStore, label: str) -> dict[str, Any] | None:
+    records = store.meta.get("snoozed")
+    record = records.get(label) if isinstance(records, dict) else None
+    return record if isinstance(record, dict) else None
+
+
+def snooze_text(store: SeenStore, label: str, now: datetime) -> str | None:
+    """Describe the snooze of watch ``label``, or ``None`` when it is active."""
+    record = _snooze_record(store, label)
+    if record is None or not is_snoozed(store, label, now):
+        return None
+    return str(record.get("until") or "resumed")
+
+
+def snooze_watch(store: SeenStore, label: str, until: datetime | None) -> None:
+    """Silence watch ``label`` until ``until``, or until resumed when ``None``.
+
+    Queued alerts are dropped and its alerted slots forgotten, so whatever is
+    still on offer afterwards alerts again.
+    """
+    records = store.meta.get("snoozed")
+    if not isinstance(records, dict):
+        records = store.meta["snoozed"] = {}
+    records[label] = {"until": until.isoformat() if until else None}
+    pending = store.meta.get("pending_alerts")
+    if isinstance(pending, list):
+        store.meta["pending_alerts"] = [
+            item for item in pending if not (isinstance(item, dict) and item.get("watch") == label)
+        ]
+    store.forget_watch(label)
+    waitlists = store.meta.get("waitlist")
+    if isinstance(waitlists, dict):
+        waitlists.pop(label, None)
+    _rearm_health_warning(store, label)
+
+
+def resume_watch(store: SeenStore, label: str) -> bool:
+    """End the snooze of watch ``label``; return whether there was one."""
+    if _snooze_record(store, label) is None:
+        return False
+    del store.meta["snoozed"][label]
+    if not store.meta["snoozed"]:
+        del store.meta["snoozed"]
+    return True
+
+
+def _rearm_health_warning(store: SeenStore, label: str) -> None:
+    """Let a health problem that outlasts a snooze warn again afterwards."""
+    records = store.meta.get("health")
+    record = records.get(label) if isinstance(records, dict) else None
+    if isinstance(record, dict):
+        record["warning_active"] = False
+        record["challenge_warning_active"] = False
+
+
 class Monitor:
     """Polls every configured watch and alerts on newly available slots."""
 
@@ -235,14 +315,23 @@ class Monitor:
 
     def fetch_slots(self, watch: Watch) -> list[Slot]:
         """Return every slot the provider offers for ``watch``, unfiltered."""
+        return list(self._provider(watch).fetch(watch))
+
+    def fetch_waitlist(self, watch: Watch) -> WaitlistStatus:
+        """Return the waitlist status the provider reports for ``watch``."""
+        return self._provider(watch).fetch_waitlist(watch)
+
+    def _provider(self, watch: Watch) -> Provider:
         provider = self._providers.get(watch.provider)
         if provider is None:
             provider = get_provider(watch.provider)
             self._providers[watch.provider] = provider
-        return list(provider.fetch(watch))
+        return provider
 
     def filter_slots(self, watch: Watch, slots: Iterable[Slot], today: date) -> list[Slot]:
-        """Return the ``slots`` matching the watch's filters, soonest first.
+        """Return the ``slots`` matching the watch's filters, best first.
+
+        Best means soonest unless ``prefer`` is configured.
 
         Slots dated before ``today``, outside the date window (including the
         rolling ``within_days`` horizon), offering fewer seats than
@@ -260,8 +349,23 @@ class Monitor:
                 and slot.seats >= min_seats
                 and (weekdays is None or slot.slot_date.weekday() in weekdays)
             ),
-            key=lambda slot: (slot.slot_date, slot.slot_time or ""),
+            key=self.rank,
         )
+
+    def rank(self, slot: Slot) -> tuple[Any, ...]:
+        """Return the sort key of ``slot``: each preference in turn, then its date."""
+        clock = parse_slot_time(slot.slot_time)
+        distance = slot.watch.distance_km
+        scores: dict[str, Any] = {
+            "earliest": slot.slot_date,
+            # A slot without a readable time ranks with the non-preferred half.
+            "morning": clock is None or clock.hour >= 12,
+            "afternoon": clock is None or clock.hour < 12,
+            "most_seats": -slot.seats,
+            "closest": float("inf") if distance is None else distance,
+        }
+        preferred = tuple(scores[name] for name in self.config.prefer)
+        return (*preferred, slot.slot_date, slot.slot_time or "")
 
     def backoff_until(self, watch: Watch, now: datetime) -> datetime | None:
         """Return when the portal allows polling ``watch`` again, if after ``now``."""
@@ -279,7 +383,9 @@ class Monitor:
         return earliest, latest
 
     def _min_seats(self, watch: Watch) -> int:
-        return watch.min_seats if watch.min_seats is not None else self.config.min_seats
+        seats = watch.min_seats if watch.min_seats is not None else self.config.min_seats
+        # One appointment must fit everybody in the traveller group.
+        return max(seats, len(watch.travellers))
 
     def _weekdays(self, watch: Watch) -> frozenset[int] | None:
         weekdays = watch.weekdays if watch.weekdays is not None else self.config.weekdays
@@ -313,6 +419,21 @@ class Monitor:
         else:
             del self.state.meta["backoff_until"]
         self.state.save()
+
+    def _sweep_snoozes(self, now: datetime) -> None:
+        """Forget snoozes that are over (or unreadable)."""
+        records = self.state.meta.get("snoozed")
+        if records is None:
+            return
+        active = (
+            {label: item for label, item in records.items() if is_snoozed(self.state, label, now)}
+            if isinstance(records, dict)
+            else {}
+        )
+        if active:
+            self.state.meta["snoozed"] = active
+        else:
+            del self.state.meta["snoozed"]
 
     def _record_backoff(self, watch: Watch, retry_after: float | None) -> None:
         """Pause ``watch`` for as long as the portal's ``Retry-After`` asked.
@@ -349,6 +470,7 @@ class Monitor:
         # on nor kept in state, so the filter and the prune can never disagree.
         today = now.date()
         self._sweep_backoff(now)
+        self._sweep_snoozes(now)
         self._flush_pending(now, alerts)
         if bootstrapping:
             LOGGER.info("bootstrap run: recording current slots without slot alerts")
@@ -365,8 +487,14 @@ class Monitor:
                 )
                 failed_watch_labels.append(watch.label)
                 continue
+            snoozed = is_snoozed(self.state, watch.label, now)
+            waitlist: WaitlistStatus | None = None
+            offered: list[Slot] = []
             try:
-                slots = self.check_watch(watch, today=today)
+                if watch.mode == "waitlist":
+                    waitlist = self.fetch_waitlist(watch)
+                else:
+                    offered = self.fetch_slots(watch)
             except ProviderError as exc:
                 challenge = isinstance(exc, ChallengeError)
                 LOGGER.warning(
@@ -385,13 +513,24 @@ class Monitor:
                     watch, now, error=True, challenge=challenge
                 )
                 if warning:
-                    self._deliver_or_hold(warning, alerts)
+                    self._deliver_health(warning, alerts, snoozed)
                 continue
 
+            if waitlist is not None:
+                warning = self._record_health(watch, now, waitlist=True)
+                if warning:
+                    self._deliver_health(warning, alerts, snoozed)
+                self._handle_waitlist(
+                    watch, waitlist, now, alerts, silent=bootstrapping, snoozed=snoozed
+                )
+                continue
+
+            history.record(self.state.meta, watch, offered, now, today)
+            slots = self.filter_slots(watch, offered, today)
             available_keys.extend(slot.key for slot in slots)
             warning = self._record_health(watch, now, slots=slots)
             if warning:
-                self._deliver_or_hold(warning, alerts)
+                self._deliver_health(warning, alerts, snoozed)
             fresh = [slot for slot in slots if slot.key not in self.state]
             previous = self._previous_slots(watch)
             current_keys = {slot.key for slot in slots}
@@ -407,6 +546,16 @@ class Monitor:
                 if previous_best
                 else []
             )
+            if snoozed and not bootstrapping:
+                # Fresh slots stay unseen, so those still open afterwards alert.
+                self._store_current(watch, slots, update_best=False)
+                LOGGER.info(
+                    "%s is snoozed: %d unannounced slot(s)",
+                    watch.label,
+                    len(fresh),
+                    extra={"event": "watch_snoozed", "watch": watch.label},
+                )
+                continue
             self._store_current(watch, slots)
             if bootstrapping:
                 self.state.add_slots(fresh, watch.label)
@@ -445,6 +594,92 @@ class Monitor:
         if self.config.heartbeat:
             heartbeat.send_heartbeat(self.config.heartbeat)
         return alerts
+
+    def _deliver_health(self, warning: Alert, delivered: list[Alert], snoozed: bool) -> None:
+        if snoozed:
+            _rearm_health_warning(self.state, warning.watch.label)
+            return
+        self._deliver_or_hold(warning, delivered)
+
+    def _handle_waitlist(
+        self,
+        watch: Watch,
+        status: WaitlistStatus,
+        now: datetime,
+        delivered: list[Alert],
+        *,
+        silent: bool,
+        snoozed: bool,
+    ) -> None:
+        """Alert when a waitlist opens or the position on it changes."""
+        if snoozed and not silent:
+            return
+        records = self.state.meta.get("waitlist")
+        if not isinstance(records, dict):
+            records = self.state.meta["waitlist"] = {}
+        previous = records.get(watch.label)
+        if not isinstance(previous, dict):
+            previous = {}
+        records[watch.label] = {"open": status.open, "position": status.position}
+        self.state.save()
+        before = previous.get("position")
+        if status.open and previous.get("open") is not True:
+            message = "the waitlist is open"
+            if status.position is not None:
+                message += f" (position {status.position})"
+        elif status.position is not None and status.position != before:
+            message = f"position is now {status.position}"
+            if before is not None:
+                message += f" (was {before})"
+        else:
+            LOGGER.info("no waitlist change for %s", watch.label)
+            return
+        if silent:
+            return
+        page = redact_booking_url(watch.options.get("booking_url"))
+        message += ". Open Claw does not join or confirm for you"
+        message += f": {page}" if page else "."
+        self._deliver_or_hold(
+            Alert(
+                watch=watch, slots=(), created_at=now, event_type="waitlist", message=message
+            ),
+            delivered,
+        )
+
+    def _with_notes(self, alert: Alert) -> Alert:
+        """Add the checklist summary and calendar entry to a slot alert.
+
+        Done when sending, so held and retried alerts show the current state.
+        """
+        if alert.event_type not in ("new", "improved") or not alert.slots:
+            return alert
+        watch = alert.watch
+        best = alert.slots[0]
+        notes = []
+        if watch.traveller_group:
+            notes.append(
+                f"Fits all {len(watch.travellers)} traveller(s) in {watch.traveller_group!r}"
+            )
+        summary = readiness.summary(
+            watch, readiness.records_for(self.state.meta, watch.label), best.slot_date
+        )
+        if summary:
+            notes.append(summary)
+        if watch.info_url:
+            notes.append(f"Official guidance: {watch.info_url}")
+        calendar = None
+        minutes = self.config.calendar_minutes
+        if minutes is not None:
+            seen = alert.created_at.astimezone(timezone.utc)
+            notes.append(
+                f"Book by: as soon as you can; seen {seen:%Y-%m-%d %H:%M} UTC and not held for you"
+            )
+            link = calendar_invite.google_calendar_link(best, minutes)
+            notes.append(f"Add the first slot to your calendar: {link}")
+            calendar = calendar_invite.build_ics(best, alert.created_at, minutes)
+        if not notes:
+            return alert
+        return dataclasses.replace(alert, message="\n".join(notes), calendar=calendar)
 
     def run_forever(self, max_cycles: int | None = None) -> list[Alert]:
         """Poll in a loop, sleeping ``poll_interval`` (plus jitter) between cycles."""
@@ -527,9 +762,10 @@ class Monitor:
         The alert counts as delivered when at least one notifier accepted it
         (or none is configured).
         """
-        attempted, failed = self._dispatch(alert, targets)
+        enriched = self._with_notes(alert)
+        attempted, failed = self._dispatch(enriched, targets)
         if attempted == 0 or len(failed) < attempted:
-            delivered.append(alert)
+            delivered.append(enriched)
         if not failed:
             if attempts:
                 LOGGER.info(
@@ -580,6 +816,7 @@ class Monitor:
         slots: Sequence[Slot] = (),
         error: bool = False,
         challenge: bool = False,
+        waitlist: bool = False,
     ) -> Alert | None:
         records = self._health_records()
         record = records.setdefault(
@@ -617,7 +854,8 @@ class Monitor:
             if record.get("challenge_warning_active"):
                 record["warning_active"] = False
                 record["challenge_warning_active"] = False
-            if slots:
+            if slots or waitlist:
+                # A waitlist has no slots, so any answer counts as a healthy one.
                 record["consecutive_empty"] = 0
                 record["last_slots_seen"] = now.isoformat()
                 record["warning_active"] = False
@@ -691,7 +929,9 @@ class Monitor:
                 continue
         return slots
 
-    def _store_current(self, watch: Watch, slots: Sequence[Slot]) -> None:
+    def _store_current(
+        self, watch: Watch, slots: Sequence[Slot], update_best: bool = True
+    ) -> None:
         self._current_records()[watch.label] = [
             {
                 "date": slot.slot_date.isoformat(),
@@ -702,7 +942,7 @@ class Monitor:
             for slot in slots
         ]
         best = self.state.meta.setdefault("best_dates", {})
-        if slots and isinstance(best, dict):
+        if update_best and slots and isinstance(best, dict):
             candidate = min(slot.slot_date for slot in slots)
             old = best.get(watch.label)
             if old is None or candidate < date.fromisoformat(str(old)):

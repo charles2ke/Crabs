@@ -1,0 +1,30 @@
+{
+  "metadata": {
+    "name": "Waitlist watch (offline demo)",
+    "notes": "Alerts when a waitlist opens or your position changes. Open Claw never joins a waitlist or confirms a place."
+  },
+  "poll_interval": 1800,
+  "jitter": 300,
+  "state_file": ".openclaw/waitlist-state.json",
+  "notifiers": [
+    {
+      "type": "console"
+    }
+  ],
+  "watches": [
+    {
+      "country_from": "IE",
+      "country_to": "ES",
+      "city": "Dublin",
+      "provider": "mock",
+      "mode": "waitlist",
+      "options": {
+        "booking_url": "https://example.invalid/dublin/es/waitlist",
+        "waitlist": {
+          "open": true,
+          "position": 12
+        }
+      }
+    }
+  ]
+}

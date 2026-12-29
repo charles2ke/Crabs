@@ -3,9 +3,52 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Any, Mapping
+
+_SLOT_TIME_PATTERN = re.compile(r"\s*(\d{1,2})[:.](\d{2})(?![\d])(?::\d{2})?\s*([ap]m)?", re.I)
+
+
+def parse_slot_time(raw: str | None) -> time | None:
+    """Return the start time in a portal's free-form slot time, if it has one."""
+    match = _SLOT_TIME_PATTERN.match(str(raw or ""))
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2))
+    meridiem = (match.group(3) or "").lower()
+    if meridiem:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if meridiem == "pm" else 0)
+    try:
+        return time(hour, minute)
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class ChecklistItem:
+    """One document to have ready before the appointment."""
+
+    id: str
+    title: str
+    #: Longer guidance, shown by ``--checklist`` but not in alerts.
+    note: str | None = None
+    url: str | None = None
+    done: bool = False
+    expires: date | None = None
+    #: The document must still be valid this many days after the appointment.
+    valid_days_after: int = 0
+
+
+@dataclass(frozen=True)
+class WaitlistStatus:
+    """What a provider reports about a waitlist."""
+
+    open: bool
+    position: int | None = None
 
 
 @dataclass(frozen=True)
@@ -38,12 +81,24 @@ class Watch:
     within_days: int | None = None
     #: Allowed slot weekdays as :meth:`datetime.date.weekday` numbers (Monday is 0).
     weekdays: tuple[int, ...] | None = None
+    #: ``slots`` watches a calendar; ``waitlist`` watches a waitlist's status.
+    mode: str = "slots"
+    checklist: tuple[ChecklistItem, ...] = ()
+    #: Official guidance page linked from alerts; never requested.
+    info_url: str | None = None
+    traveller_group: str | None = None
+    travellers: tuple[str, ...] = ()
+    #: Distance to the centre, used only to rank slots by ``closest``.
+    distance_km: float | None = None
+    #: IANA timezone of the centre, used for calendar invites and history.
+    timezone: str | None = None
 
     @property
     def label(self) -> str:
+        suffix = " waitlist" if self.mode == "waitlist" else ""
         return (
             f"{self.country_to} consulate in {self.city}, {self.country_from} "
-            f"({self.visa_category})"
+            f"({self.visa_category}){suffix}"
         )
 
 
@@ -91,12 +146,16 @@ class Alert:
     created_at: datetime
     event_type: str = "new"
     message: str | None = None
+    #: iCalendar text for the first slot, attached by the email and webhook notifiers.
+    calendar: str | None = None
 
     def to_text(self) -> str:
         if self.event_type == "health":
             return f"Health warning for {self.watch.label}: {self.message or 'provider is stale'}"
         if self.event_type == "test":
             return f"Test alert for {self.watch.label}: {self.message or 'notifications work'}"
+        if self.event_type == "waitlist":
+            return f"Update for {self.watch.label}: {self.message or 'status changed'}"
         event = {
             "new": "new",
             "disappeared": "disappeared",
@@ -104,4 +163,6 @@ class Alert:
         }.get(self.event_type, self.event_type)
         lines = [f"{len(self.slots)} {event} Schengen slot(s) for {self.watch.label}:"]
         lines.extend(f"  * {slot.describe()}" for slot in self.slots)
+        if self.message:
+            lines.append(self.message)
         return "\n".join(lines)

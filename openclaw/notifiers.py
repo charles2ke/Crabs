@@ -120,6 +120,29 @@ def _fit_lines(
     return text
 
 
+def _alert_body(
+    alert: Alert,
+    lines: Sequence[str],
+    limit: int,
+    measure: Callable[[str], int] = len,
+    header: str = "",
+) -> str:
+    """Return ``header``, the slot ``lines``, and the alert message within ``limit``.
+
+    With slots, the message holds extra notes: they follow the slots and use at
+    most half the space, dropping whole lines so a link is never cut.
+    """
+    if not alert.slots or not alert.message:
+        parts = [part for part in (header, alert.message) if part]
+        return _fit_lines("\n".join(parts), lines, limit, measure).strip()
+    notes = ""
+    for note in alert.message.splitlines():
+        candidate = f"{notes}\n{note}"
+        if measure(candidate) <= limit // 2:
+            notes = candidate
+    return _fit_lines(header, lines, limit - measure(notes), measure).strip() + notes
+
+
 def _clip(text: str, limit: int, measure: Callable[[str], int] = len) -> str:
     """Cut ``text`` on a character boundary to at most ``limit`` units."""
     end = min(len(text), limit)
@@ -242,6 +265,8 @@ class WebhookNotifier(Notifier):
                 for slot in alert.slots
             ],
         }
+        if alert.calendar:
+            payload["ics"] = alert.calendar
         body = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
             self.url, data=body, headers={"Content-Type": "application/json"}
@@ -344,6 +369,8 @@ class TelegramNotifier(Notifier):
             heading = "<b>Provider health warning</b>"
         elif alert.event_type == "test":
             heading = "<b>Open Claw test alert</b>"
+        elif alert.event_type == "waitlist":
+            heading = "<b>Waitlist update</b>"
         else:
             event = html.escape(alert.event_type)
             heading = f"<b>{count} {event} Schengen slot(s){suffix}</b>"
@@ -353,7 +380,7 @@ class TelegramNotifier(Notifier):
             f"Destination: {country_to}",
             f"Visa category: {visa_category}",
         ]
-        if alert.message:
+        if alert.message and not continuation:
             lines.append(html.escape(alert.message))
         return "\n".join(lines)
 
@@ -465,13 +492,11 @@ class SlackNotifier(Notifier):
 
     def send(self, alert: Alert) -> None:
         summary = self._summary(alert)
-        lines: list[str] = []
-        if alert.message:
-            lines.append(alert.message)
-        lines.extend(self._format_slot(slot) for slot in alert.slots)
-        body = _fit_lines(
-            f"*{summary}*", lines,
+        body = _alert_body(
+            alert,
+            [self._format_slot(slot) for slot in alert.slots],
             SLACK_BLOCK_TEXT_LIMIT,
+            header=f"*{summary}*",
         )
         payload: dict[str, Any] = {
             "text": summary,
@@ -503,6 +528,8 @@ class SlackNotifier(Notifier):
             return f"Provider health warning for {alert.watch.label}"
         if alert.event_type == "test":
             return f"Open Claw test alert for {alert.watch.label}"
+        if alert.event_type == "waitlist":
+            return f"Update for {alert.watch.label}"
         return (
             f"{len(alert.slots)} {alert.event_type} Schengen slot(s) for "
             f"{alert.watch.label}"
@@ -537,11 +564,11 @@ class DiscordNotifier(Notifier):
 
     def send(self, alert: Alert) -> None:
         title = SlackNotifier._summary(alert)
-        description = _fit_lines(
-            alert.message or "",
+        description = _alert_body(
+            alert,
             [self._format_slot(slot) for slot in alert.slots],
             DISCORD_EMBED_DESCRIPTION_LIMIT,
-        ).strip()
+        )
         embed: dict[str, Any] = {
             "title": title[:256],
             "timestamp": alert.created_at.isoformat(),
@@ -637,6 +664,13 @@ class EmailNotifier(Notifier):
         message.set_content(
             f"{alert.created_at.isoformat(timespec='seconds')}\n\n{alert.to_text()}\n"
         )
+        if alert.calendar:
+            message.add_attachment(
+                alert.calendar.encode("utf-8"),
+                maintype="text",
+                subtype="calendar",
+                filename="appointment.ics",
+            )
         try:
             with self.smtp_factory(self.host, self.port, timeout=self.timeout) as client:
                 if self.use_tls:
@@ -686,12 +720,12 @@ class NtfyNotifier(Notifier):
 
     def send(self, alert: Alert) -> None:
         title = _clip(SlackNotifier._summary(alert), NTFY_TITLE_LIMIT_BYTES, _utf8_len)
-        message = _fit_lines(
-            alert.message or "",
+        message = _alert_body(
+            alert,
             [_plain_slot_line(slot) for slot in alert.slots],
             NTFY_MESSAGE_LIMIT_BYTES,
             _utf8_len,
-        ).strip()
+        )
         payload: dict[str, Any] = {
             "topic": self.topic,
             "title": title,
@@ -750,11 +784,11 @@ class PushoverNotifier(Notifier):
 
     def send(self, alert: Alert) -> None:
         title = _clip(SlackNotifier._summary(alert), PUSHOVER_TITLE_LIMIT)
-        message = _fit_lines(
-            alert.message or "",
+        message = _alert_body(
+            alert,
             [_plain_slot_line(slot) for slot in alert.slots],
             PUSHOVER_MESSAGE_LIMIT,
-        ).strip()
+        )
         fields: dict[str, str] = {
             "token": self.token,
             "user": self.user,

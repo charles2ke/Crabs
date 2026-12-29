@@ -4,7 +4,8 @@ It reads slots from a JSON file (``options.file``) or from inline
 ``options.slots`` entries, so the Dublin example can be run end to end without
 hitting a real consulate portal. Each entry gives either a fixed ``date``
 (``YYYY-MM-DD``) or ``in_days``, a whole number of days from today (UTC), which
-keeps demo configs from going stale.
+keeps demo configs from going stale. In waitlist mode it reports
+``options.waitlist``, such as ``{"open": true, "position": 12}``.
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..models import Slot, Watch
+from ..models import Slot, WaitlistStatus, Watch
+from ._portal_common import parse_waitlist
 from .base import Provider, ProviderError, register_provider
 
 
@@ -64,6 +66,11 @@ class MockProvider(Provider):
                 )
             )
         return slots
+
+    def fetch_waitlist(self, watch: Watch) -> WaitlistStatus:
+        return parse_waitlist(
+            watch.options.get("waitlist"), {"open_key": "open", "position_key": "position"}
+        )
 
 
 def _entry_date(entry: Mapping[str, Any], today: date) -> date:

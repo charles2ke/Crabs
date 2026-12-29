@@ -12,14 +12,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
-from . import __version__
+from . import __version__, state_commands
 from .auth import redact_url
 from .config import Config, ConfigError, inspect_config, load_config
 from .heartbeat import heartbeat_endpoint
 from .logging_utils import configure_logging, redact_log_text
 from .locking import FileLock, LockError
 from .models import Alert, Slot
-from .monitor import Monitor, SeenStore, paused_until
+from .monitor import Monitor, SeenStore, paused_until, snooze_text
 from .notifiers import (
     NTFY_DEFAULT_SERVER,
     PUSHOVER_API_URL,
@@ -27,6 +27,7 @@ from .notifiers import (
     build_notifier,
 )
 from .providers import ProviderError, get_provider
+from .wizard import run_wizard
 
 LOGGER = logging.getLogger("openclaw")
 
@@ -50,12 +51,16 @@ DEFAULT_CONFIG_PATHS = (
 
 EPILOG = """\
 examples:
+  openclaw --init                                create a config step by step
   openclaw -c examples/dublin.json --once        run one offline cycle
   openclaw -c config.json --validate-config      check config without polling
   openclaw -c config.json --test-notifiers       send a test alert to each notifier
   openclaw -c config.json --list-slots           show what each portal offers now
   openclaw -c config.json --once --bootstrap     first scheduled run, no alerts
   openclaw -c config.json --stats                show persisted health counters
+  openclaw -c config.json --tick passport --expires 2030-01-31
+  openclaw -c config.json --watch FR --snooze 7d no alerts for FR for a week
+  openclaw -c config.json --history              show when slots appeared
 
 exit codes:
   0   ran successfully, no alert dispatched
@@ -131,6 +136,66 @@ def build_parser() -> argparse.ArgumentParser:
             "filters; sends no alerts and never writes the state file"
         ),
     )
+    modes.add_argument(
+        "--init",
+        action="store_true",
+        help="answer a few questions to create a config file, then exit",
+    )
+    modes.add_argument(
+        "--checklist",
+        action="store_true",
+        help="print the document checklist of each watch and exit",
+    )
+    modes.add_argument(
+        "--tick",
+        nargs="+",
+        metavar="ITEM",
+        help="mark checklist items as ready (see --expires)",
+    )
+    modes.add_argument(
+        "--untick",
+        nargs="+",
+        metavar="ITEM",
+        help="mark checklist items as not ready",
+    )
+    modes.add_argument(
+        "--ack",
+        action="store_true",
+        help="mark a watch as handled: no more alerts for it until --resume",
+    )
+    modes.add_argument(
+        "--snooze",
+        metavar="UNTIL",
+        help="send no alerts for a watch until a date (YYYY-MM-DD, UTC) or for 7d or 12h",
+    )
+    modes.add_argument(
+        "--resume",
+        action="store_true",
+        help="end --ack or --snooze for a watch",
+    )
+    modes.add_argument(
+        "--history",
+        action="store_true",
+        help="print when slots appeared and when to check, without polling",
+    )
+    modes.add_argument(
+        "--history-html",
+        metavar="PATH",
+        help="write the availability history as a static web page",
+    )
+    parser.add_argument(
+        "--watch",
+        metavar="TEXT",
+        help=(
+            "watch for the checklist, snooze, and history commands: a destination (FR), "
+            "traveller group, part of a label, or 'all'"
+        ),
+    )
+    parser.add_argument(
+        "--expires",
+        metavar="YYYY-MM-DD",
+        help="with --tick: when the document expires",
+    )
     parser.add_argument(
         "--state",
         help="path to the seen-slot state file (overrides 'state_file' in the config)",
@@ -171,13 +236,32 @@ def _resolve_config_path(explicit: str | None) -> Path:
     searched = ", ".join(str(path) for path in DEFAULT_CONFIG_PATHS)
     raise ConfigError(
         f"no config file given and none found (looked for: {searched}); "
-        "pass --config PATH, e.g. --config examples/dublin.json"
+        "run --init to create one, or pass --config PATH, e.g. "
+        "--config examples/dublin.json"
     )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     configure_logging(args.verbose, args.log_format)
+
+    if args.expires and not args.tick:
+        LOGGER.error("--expires only works with --tick", extra={"event": "config_error"})
+        return EXIT_CONFIG_ERROR
+    if args.watch is not None and not _uses_saved_state(args):
+        LOGGER.error(
+            "--watch only works with the checklist, snooze, and history commands",
+            extra={"event": "config_error"},
+        )
+        return EXIT_CONFIG_ERROR
+    if args.init:
+        path = Path(args.config or DEFAULT_CONFIG_PATHS[0]).expanduser()
+        try:
+            run_wizard(path)
+        except ConfigError as exc:
+            LOGGER.error("%s", exc, extra={"event": "config_error"})
+            return EXIT_CONFIG_ERROR
+        return EXIT_NO_SLOTS
 
     try:
         config_path = _resolve_config_path(args.config)
@@ -214,6 +298,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.list_slots:
         return _list_slots(config)
+
+    if _uses_saved_state(args):
+        try:
+            _run_state_command(args, config)
+        except ConfigError as exc:
+            LOGGER.error("%s", exc, extra={"event": "config_error"})
+            return EXIT_CONFIG_ERROR
+        except LockError as exc:
+            LOGGER.warning("%s", exc)
+            return EXIT_LOCKED
+        return EXIT_NO_SLOTS
 
     if args.bootstrap and not config.state_file:
         LOGGER.error("--bootstrap needs a state file: set 'state_file' or pass --state")
@@ -263,6 +358,49 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_NO_SLOTS
     LOGGER.info("no new slots found")
     return EXIT_NO_SLOTS
+
+
+def _uses_saved_state(args: argparse.Namespace) -> bool:
+    return bool(
+        args.checklist
+        or args.tick
+        or args.untick
+        or args.ack
+        or args.snooze is not None
+        or args.resume
+        or args.history
+        or args.history_html is not None
+    )
+
+
+def _run_state_command(args: argparse.Namespace, config: Config) -> None:
+    """Run a command that only uses the config and the state file."""
+    read_only = args.checklist or args.history or args.history_html is not None
+    watches = state_commands.select_watches(config, args.watch or ("all" if read_only else None))
+    if args.checklist:
+        state_commands.print_checklists(config, watches)
+    elif args.history:
+        state_commands.print_history(config, watches)
+    elif args.history_html is not None:
+        state_commands.write_history_page(config, watches, Path(args.history_html).expanduser())
+    elif args.tick or args.untick:
+        if len(watches) > 1:
+            raise ConfigError("choose one watch with --watch to change its checklist")
+        state_commands.tick(
+            config,
+            watches[0],
+            args.tick or args.untick,
+            bool(args.tick),
+            args.expires,
+            args.lock_timeout,
+        )
+    elif args.resume:
+        state_commands.resume(config, watches, args.lock_timeout)
+    else:
+        until = None
+        if args.snooze is not None:
+            until = state_commands.parse_until(args.snooze, datetime.now(timezone.utc))
+        state_commands.snooze(config, watches, until, args.lock_timeout)
 
 
 def _endpoint(value: object, *, path: bool = True) -> str:
@@ -321,6 +459,7 @@ def _list_slots(config: Config) -> int:
     monitor = Monitor(config, notifiers=[])
     now = monitor.clock()
     problems = 0
+    found: list[Slot] = []
     for watch in config.watches:
         until = monitor.backoff_until(watch, now)
         if until is not None:
@@ -328,6 +467,11 @@ def _list_slots(config: Config) -> int:
             print(f"{watch.label}: skipped, portal asked to wait until {until.isoformat()}")
             continue
         try:
+            if watch.mode == "waitlist":
+                status = monitor.fetch_waitlist(watch)
+                position = "" if status.position is None else f", position {status.position}"
+                print(f"{watch.label}: {'open' if status.open else 'closed'}{position}")
+                continue
             offered = monitor.fetch_slots(watch)
         except ProviderError as exc:
             problems += 1
@@ -343,6 +487,10 @@ def _list_slots(config: Config) -> int:
         )
         for slot in matching:
             print(_slot_line(slot))
+        found.extend(matching)
+    if config.prefer and found:
+        best = min(found, key=monitor.rank)
+        print(f"Best match ({', '.join(config.prefer)}): {best.describe()}")
     return EXIT_PROVIDER_ERROR if problems else EXIT_NO_SLOTS
 
 
@@ -395,6 +543,8 @@ def _print_stats(config: Config) -> None:
         record = records.get(watch.label, {})
         until = paused_until(store, watch.label, now)
         paused = f" paused_until={until.isoformat()}" if until else ""
+        snoozed = snooze_text(store, watch.label, now)
+        paused += f" snoozed_until={snoozed}" if snoozed else ""
         print(
             f"{watch.label}: slots_seen={record.get('slots_seen', 0)} "
             f"successes={record.get('successes', 0)} "

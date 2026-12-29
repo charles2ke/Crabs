@@ -8,7 +8,7 @@ from datetime import date, datetime
 from typing import Any, Mapping
 
 from ..auth import normalize_query_key, redact_url
-from ..models import Slot, Watch
+from ..models import Slot, WaitlistStatus, Watch
 from .base import AuthenticationError, ChallengeError, ProviderError, RateLimitError
 
 #: Markers that identify CAPTCHA, anti-bot, or WAF interstitial responses.
@@ -239,3 +239,26 @@ def clarify_http_error(exc: ProviderError, url: str) -> ProviderError:
             "portal appears temporarily unavailable"
         )
     return exc
+
+
+def parse_waitlist(payload: Any, settings: Any) -> WaitlistStatus:
+    """Read a waitlist status using the ``options.waitlist`` mapping.
+
+    ``open_key`` and ``position_key`` are dotted paths. The list is open when
+    the value at ``open_key`` equals ``open_value`` (default ``true``).
+    """
+    if not isinstance(settings, Mapping) or not settings.get("open_key"):
+        raise ProviderError("waitlist mode needs the 'waitlist.open_key' option")
+    missing = object()
+    raw_open = value_at(payload, str(settings["open_key"]), default=missing)
+    if raw_open is missing:
+        raise ProviderError(f"response has no {settings['open_key']!r} value")
+    position: int | None = None
+    if settings.get("position_key"):
+        raw_position = value_at(payload, str(settings["position_key"]))
+        if raw_position is not None:
+            try:
+                position = int(raw_position)
+            except (TypeError, ValueError) as exc:
+                raise ProviderError("waitlist position is not a whole number") from exc
+    return WaitlistStatus(open=raw_open == settings.get("open_value", True), position=position)

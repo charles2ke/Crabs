@@ -1,0 +1,66 @@
+{
+  "metadata": {
+    "name": "Family watch with checklist, calendar entry and slot ranking (offline demo)",
+    "notes": "Uses the mock provider, so it runs without a network. The names are examples."
+  },
+  "poll_interval": 900,
+  "jitter": 180,
+  "timezone": "Europe/Dublin",
+  "calendar": {
+    "duration_minutes": 45
+  },
+  "prefer": [
+    "morning",
+    "earliest"
+  ],
+  "traveller_groups": {
+    "family": [
+      "Ada",
+      "Grace"
+    ]
+  },
+  "state_file": ".openclaw/family-state.json",
+  "notifiers": [
+    {
+      "type": "console"
+    }
+  ],
+  "watches": [
+    {
+      "country_from": "IE",
+      "country_to": "FR",
+      "city": "Dublin",
+      "provider": "mock",
+      "travellers": "family",
+      "info_url": "https://home-affairs.ec.europa.eu/policies/schengen/visa-policy/applying-schengen-visa_en",
+      "checklist": [
+        "default",
+        {
+          "id": "marriage-certificate",
+          "title": "Marriage certificate",
+          "shared": true
+        }
+      ],
+      "options": {
+        "booking_url": "https://example.invalid/dublin/fr/book",
+        "slots": [
+          {
+            "in_days": 14,
+            "time": "14:20",
+            "seats": 2
+          },
+          {
+            "in_days": 21,
+            "time": "09:20",
+            "seats": 3
+          },
+          {
+            "in_days": 10,
+            "time": "10:00",
+            "seats": 1
+          }
+        ]
+      }
+    }
+  ]
+}
