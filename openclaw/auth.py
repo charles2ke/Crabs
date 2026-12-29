@@ -24,7 +24,8 @@ _DELAY_SECONDS = re.compile(r"[0-9]+")
 DEFAULT_TOKEN_HEADER_FORMAT = "Bearer {token}"
 # Matched after normalize_query_key, so "apiKey", "api-key", and "api_key" are equal.
 _SENSITIVE_QUERY_KEYS = {
-    "auth", "authorization", "cookie", "key", "pwd", "session", "sig", "subscriptionkey",
+    "auth", "authorization", "cookie", "key", "pass", "pwd", "session", "sig",
+    "subscriptionkey",
 }
 _SENSITIVE_QUERY_SUFFIXES = (
     "accesskey",

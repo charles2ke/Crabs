@@ -534,6 +534,12 @@ class RedactUrlTests(unittest.TestCase):
         self.assertIn("partnerKey=%3Credacted%3E", url)
         self.assertIn("api_key=%3Credacted%3E", url)
 
+    def test_pass_parameter_is_redacted(self):
+        self.assertEqual(
+            redact_url("https://example.invalid/?pass=hidden#/book?Pass=hidden"),
+            "https://example.invalid/?pass=%3Credacted%3E#/book?Pass=%3Credacted%3E",
+        )
+
     def test_fragment_secrets_are_redacted_without_destroying_routes(self):
         with patch.dict(os.environ, {"BOOKING_SECRET": "hidden-fragment"}):
             config = parse_config({"watches": [{

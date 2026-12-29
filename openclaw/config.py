@@ -132,6 +132,9 @@ def _expand_env(value: Any) -> Any:
 
 def _expand_url_env(value: str) -> str:
     """Expand URL templates without letting a query value add URL delimiters."""
+    # Imported here: auth loads the providers package, which imports auth again.
+    from .auth import is_sensitive_query_key, split_query_fields
+
     if ENV_ONLY_PATTERN.fullmatch(value):
         return ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), ""), value)
 
@@ -142,21 +145,21 @@ def _expand_url_env(value: str) -> str:
     before_query, question_mark, query = prefix.partition("?")
 
     def expand_query(text: str) -> str:
-        fields = re.split(r"([&;])", text)
-        for index in range(0, len(fields), 2):
-            key, equals, field_value = fields[index].partition("=")
+        expanded = []
+        # A semicolon may belong to a value, so split the way redaction does.
+        for separator, field in split_query_fields(text, is_sensitive_query_key):
+            key, equals, field_value = field.partition("=")
             if equals:
-                fields[index] = expand_text(key) + equals + ENV_PATTERN.sub(
+                field = expand_text(key) + equals + ENV_PATTERN.sub(
                     lambda match: urllib.parse.quote(
                         os.environ.get(match.group(1), ""), safe=""
                     ),
                     field_value,
                 )
             else:
-                fields[index] = ENV_PATTERN.sub(
-                    lambda match: os.environ.get(match.group(1), ""), key
-                )
-        return "".join(fields)
+                field = expand_text(key)
+            expanded.append(separator + field)
+        return "".join(expanded)
 
     if question_mark:
         query = expand_query(query)

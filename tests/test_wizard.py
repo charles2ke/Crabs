@@ -61,6 +61,7 @@ class UrlValidationTests(unittest.TestCase):
             "https://example.invalid/#/slots?api_key=${PART}secret",
             "https://example.invalid/#/slots?auth=secret",
             "https://example.invalid/#/slots?authorization=secret",
+            "https://example.invalid/slots?pass=secret",
             "https://example.invalid/#/book;token=secret?centreKey=DUB",
             "https://example.invalid/#/turkey;auth=secret",
             "https://example.invalid/#/book/turkey?auth=secret",

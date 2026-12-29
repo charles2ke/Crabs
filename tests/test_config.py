@@ -350,6 +350,35 @@ class ConfigTests(unittest.TestCase):
             self.assertNotIn("suffix=secret", safe_url)
             self.assertNotIn("fragment-secret", safe_url)
 
+    def test_semicolon_joined_placeholders_stay_inside_their_value(self):
+        suffix = "&extra=private-marker;more=x#y"
+        template = "${OPENCLAW_TEST_PREFIX};${OPENCLAW_TEST_SUFFIX}"
+        with patch.dict(
+            os.environ,
+            {"OPENCLAW_TEST_PREFIX": "head", "OPENCLAW_TEST_SUFFIX": suffix},
+        ):
+            watch = {
+                **BASE["watches"][0],
+                "provider": "http-json",
+                "options": {
+                    "url": (
+                        f"https://api.example.invalid/slots?token={template}"
+                        f"#/book;auth={template}?pass={template}"
+                    )
+                },
+            }
+            config = parse_config({"watches": [watch]})
+
+        expanded_url = config.watches[0].options["url"]
+        value = "head;%26extra%3Dprivate-marker%3Bmore%3Dx%23y"
+        self.assertEqual(
+            expanded_url,
+            f"https://api.example.invalid/slots?token={value}"
+            f"#/book;auth={value}?pass={value}",
+        )
+        for safe_url in (redact_url(expanded_url), redact_log_text(expanded_url)):
+            self.assertNotIn("private-marker", safe_url)
+
     def test_url_and_relative_path_templates_expand_outside_query_values(self):
         secret = "a&b=c"
         with patch.dict(
