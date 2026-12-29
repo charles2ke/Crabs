@@ -1,3 +1,4 @@
+import html
 import json
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -162,6 +163,27 @@ class TelegramNotifierTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertTrue(messages[0].startswith("<b>Open Claw test alert</b>"))
         self.assertIn("notifications &lt;work&gt;", messages[0])
+
+    def test_splits_long_waitlist_messages_within_telegram_limit(self):
+        alert = Alert(
+            watch=Watch("IE", "FR", "Dublin"),
+            slots=(),
+            created_at=datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc),
+            event_type="waitlist",
+            message="the waitlist is open: " + "x" * 5000,
+        )
+        notifier = TelegramNotifier(TOKEN, "chat-1")
+
+        messages = notifier._format_messages(alert)
+
+        header = notifier._format_header(alert, 0, include_message=False) + "\n"
+        self.assertGreater(len(messages), 1)
+        self.assertTrue(all(len(message) <= 4096 for message in messages))
+        self.assertTrue(all(message.startswith(header) for message in messages))
+        self.assertEqual(
+            "".join(message[len(header) :] for message in messages),
+            html.escape(alert.message),
+        )
 
     def test_redacts_token_in_helper_and_delivery_errors(self):
         raw = f"https://api.telegram.org/bot{TOKEN}/sendMessage"

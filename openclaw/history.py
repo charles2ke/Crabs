@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
-from .models import Slot, Watch
+from .models import Slot, Watch, parse_slot_time
 
 MAX_OPENINGS = 500
 #: Slots kept per opening, soonest first; the rest are only counted.
@@ -37,6 +37,13 @@ class Opening:
         return len(self.slots) + self.more
 
 
+def _slot_time_key(raw: str | None) -> tuple[int, int, int, str]:
+    clock = parse_slot_time(raw)
+    if clock is None:
+        return 1, 23, 59, raw or ""
+    return 0, clock.hour, clock.minute, raw or ""
+
+
 def record(
     meta: dict[str, Any], watch: Watch, offered: Iterable[Slot], now: datetime, today: date
 ) -> None:
@@ -62,7 +69,7 @@ def record(
     events = [item for item in _events(entry) if _is_recent(item, now)]
     added = sorted(
         (slot for key, slot in current.items() if key not in known),
-        key=lambda slot: (slot.slot_date, slot.slot_time or ""),
+        key=lambda slot: (slot.slot_date, *_slot_time_key(slot.slot_time)),
     )
     new_events: list[dict[str, Any]] = [
         {
@@ -119,7 +126,11 @@ def openings(meta: Mapping[str, Any], watch: Watch) -> list[Opening]:
         batches.setdefault(seen, []).append(slot)
         more[seen] += extra
     return [
-        Opening(seen, tuple(sorted(slots, key=lambda slot: (slot[0], slot[1] or ""))), more[seen])
+        Opening(
+            seen,
+            tuple(sorted(slots, key=lambda slot: (slot[0], *_slot_time_key(slot[1])))),
+            more[seen],
+        )
         for seen, slots in sorted(batches.items(), key=lambda pair: pair[0], reverse=True)
     ]
 

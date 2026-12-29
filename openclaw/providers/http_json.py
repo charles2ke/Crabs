@@ -55,6 +55,21 @@ from .base import (
 )
 
 DEFAULT_TIMEOUT = 20.0
+UNSUPPORTED_WAITLIST_PROVIDERS = frozenset(
+    ("vfs-global", "tlscontact", "bls-international", "visametric")
+)
+
+
+def validate_waitlist_settings(settings: Any) -> None:
+    """Validate the response paths before requesting a waitlist endpoint."""
+    if not isinstance(settings, Mapping):
+        raise ProviderError("waitlist mode needs the 'waitlist.open_key' option")
+    for key in ("open_key", "position_key"):
+        if key == "position_key" and key not in settings:
+            continue
+        path = settings.get(key)
+        if not isinstance(path, str) or not path or any(not part for part in path.split(".")):
+            raise ProviderError(f"waitlist.{key} must be a non-empty dotted path")
 
 
 class HttpJsonProvider(Provider):
@@ -72,7 +87,11 @@ class HttpJsonProvider(Provider):
         return self._build_slots(watch, items, options)
 
     def fetch_waitlist(self, watch: Watch) -> WaitlistStatus:
-        return parse_waitlist(self._payload(watch), watch.options.get("waitlist"))
+        if self.name in UNSUPPORTED_WAITLIST_PROVIDERS:
+            raise ProviderError(f"provider {self.name!r} does not support waitlist mode")
+        settings = watch.options.get("waitlist")
+        validate_waitlist_settings(settings)
+        return parse_waitlist(self._payload(watch), settings)
 
     def _payload(self, watch: Watch) -> Any:
         options = dict(watch.options)

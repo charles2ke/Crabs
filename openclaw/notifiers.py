@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import replace
 from email.message import EmailMessage
 from pathlib import Path
 from time import sleep
@@ -109,6 +110,12 @@ def _fit_lines(
     omitted, so real portals with hundreds of slots never break delivery.
     """
     text = header
+    if measure(text) > limit:
+        ellipsis = "…"
+        ellipsis_size = measure(ellipsis)
+        if ellipsis_size <= limit:
+            return _clip(text, limit - ellipsis_size, measure) + ellipsis
+        return _clip(text, limit, measure)
     for index, line in enumerate(lines):
         remaining = len(lines) - index
         candidate = f"{text}\n{line}"
@@ -157,6 +164,26 @@ def _utf8_len(text: str) -> int:
 
 def _first_booking_url(alert: Alert) -> str | None:
     return next((slot.booking_url for slot in alert.slots if slot.booking_url), None)
+
+
+def _first_calendar_url(alert: Alert) -> str | None:
+    prefix = "Add the first slot to your calendar: "
+    for line in (alert.message or "").splitlines():
+        if not line.startswith(prefix):
+            continue
+        url = line[len(prefix) :]
+        try:
+            parsed = urllib.parse.urlsplit(url)
+        except ValueError:
+            continue
+        if (
+            parsed.scheme == "https"
+            and parsed.netloc == "calendar.google.com"
+            and parsed.path == "/calendar/render"
+            and parsed.query
+        ):
+            return url
+    return None
 
 
 def _plain_slot_line(slot: Slot) -> str:
@@ -324,6 +351,22 @@ class TelegramNotifier(Notifier):
     def _format_messages(self, alert: Alert) -> list[str]:
         if alert.event_type == "health":
             return [self._format_header(alert, 0)]
+        if not alert.slots:
+            header = self._format_header(alert, 0, include_message=False)
+            if not alert.message:
+                return [header]
+            message = html.escape(alert.message)
+            full = f"{header}\n{message}"
+            if len(full) <= self.message_limit:
+                return [full]
+            prefix = f"{header}\n"
+            available = self.message_limit - len(prefix)
+            if available <= 0:
+                raise NotifierError("Telegram message header exceeds the message length limit")
+            return [
+                f"{prefix}{chunk}"
+                for chunk in self._split_escaped_text(alert.message, available)
+            ]
         chunks: list[list[str]] = []
         current_lines: list[str] = []
         for slot in alert.slots:
@@ -359,7 +402,13 @@ class TelegramNotifier(Notifier):
         ]
 
     @staticmethod
-    def _format_header(alert: Alert, count: int, *, continuation: bool = False) -> str:
+    def _format_header(
+        alert: Alert,
+        count: int,
+        *,
+        continuation: bool = False,
+        include_message: bool = True,
+    ) -> str:
         suffix = " (continued)" if continuation else ""
         city = html.escape(str(alert.watch.city or ""))
         country_from = html.escape(str(alert.watch.country_from or ""))
@@ -380,9 +429,28 @@ class TelegramNotifier(Notifier):
             f"Destination: {country_to}",
             f"Visa category: {visa_category}",
         ]
-        if alert.message and not continuation:
+        if alert.message and not continuation and include_message:
             lines.append(html.escape(alert.message))
         return "\n".join(lines)
+
+    @staticmethod
+    def _split_escaped_text(text: str, limit: int) -> list[str]:
+        chunks: list[str] = []
+        current: list[str] = []
+        size = 0
+        for char in text:
+            escaped = html.escape(char)
+            if size + len(escaped) > limit:
+                if not current:
+                    raise NotifierError("Telegram message limit is too small for escaped text")
+                chunks.append("".join(current))
+                current = []
+                size = 0
+            current.append(escaped)
+            size += len(escaped)
+        if current:
+            chunks.append("".join(current))
+        return chunks
 
     @staticmethod
     def _format_slot(slot: Slot) -> str:
@@ -784,11 +852,23 @@ class PushoverNotifier(Notifier):
 
     def send(self, alert: Alert) -> None:
         title = _clip(SlackNotifier._summary(alert), PUSHOVER_TITLE_LIMIT)
-        message = _alert_body(
-            alert,
-            [_plain_slot_line(slot) for slot in alert.slots],
-            PUSHOVER_MESSAGE_LIMIT,
+        calendar_url = _first_calendar_url(alert)
+        calendar_note = (
+            f"Add the first slot to your calendar: {calendar_url}" if calendar_url else None
         )
+        lines = [_plain_slot_line(slot) for slot in alert.slots]
+        if calendar_note and len(calendar_note) <= PUSHOVER_MESSAGE_LIMIT:
+            notes = (alert.message or "").splitlines()
+            notes.remove(calendar_note)
+            remaining = PUSHOVER_MESSAGE_LIMIT - len(calendar_note)
+            body = (
+                _alert_body(replace(alert, message="\n".join(notes)), lines, remaining - 1)
+                if remaining > 1
+                else ""
+            )
+            message = f"{body}\n{calendar_note}" if body else calendar_note
+        else:
+            message = _alert_body(alert, lines, PUSHOVER_MESSAGE_LIMIT)
         fields: dict[str, str] = {
             "token": self.token,
             "user": self.user,
@@ -797,10 +877,16 @@ class PushoverNotifier(Notifier):
             "priority": str(self.priority),
             "timestamp": str(int(alert.created_at.timestamp())),
         }
-        url = _first_booking_url(alert)
-        if url and len(url) <= PUSHOVER_URL_LIMIT:
+        booking_url = _first_booking_url(alert)
+        url = next(
+            (url for url in (booking_url, calendar_url) if url and len(url) <= PUSHOVER_URL_LIMIT),
+            None,
+        )
+        if url:
             fields["url"] = url
-            fields["url_title"] = "Open booking page"
+            fields["url_title"] = (
+                "Open calendar" if url == calendar_url else "Open booking page"
+            )
         if self.device:
             fields["device"] = self.device
         if self.sound:

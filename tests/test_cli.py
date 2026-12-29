@@ -195,6 +195,34 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, EXIT_NO_SLOTS)
         self.assertIn("Galway", output.getvalue())
 
+    def test_init_uses_discovered_config_path(self):
+        with TemporaryDirectory() as tmp:
+            nested = Path(tmp) / ".openclaw"
+            nested.mkdir()
+            config = nested / "config.json"
+            config.write_text("{}", encoding="utf-8")
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with patch("openclaw.cli.run_wizard") as wizard:
+                    code = main(["--init"])
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(code, EXIT_NO_SLOTS)
+        wizard.assert_called_once_with(Path(".openclaw/config.json"))
+
+    def test_init_defaults_to_documented_config_json_path(self):
+        with TemporaryDirectory() as tmp:
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with patch("openclaw.cli.run_wizard") as wizard:
+                    code = main(["--init"])
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(code, EXIT_NO_SLOTS)
+        wizard.assert_called_once_with(Path("config.json"))
+
     def test_missing_config_reports_searched_paths(self):
         with TemporaryDirectory() as tmp:
             cwd = os.getcwd()

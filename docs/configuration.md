@@ -93,6 +93,7 @@ for how they behave.
 | --- | --- | --- |
 | `prefer` | top level | List of `earliest`, `morning`, `afternoon`, `most_seats`, `closest`, most important first. Ranks the slots in an alert; without it they are in date order. |
 | `calendar` | top level | `true`, or `{"duration_minutes": 45}` (default 30) |
+| `history` | top level | `true` to record unfiltered availability history; defaults to `false` |
 | `timezone` | top level or watch | IANA timezone of the centre, for calendar entries and history |
 | `traveller_groups` | top level | Group names, each with a list of travellers |
 | `travellers` | watch | Name of a traveller group; raises `min_seats` to the group's size |
@@ -144,14 +145,14 @@ openclaw [--config CONFIG] [--once | --cycles N | --list-watches |
   alerts, reads the state file only to skip paused watches, never writes it, and
   does not ping the heartbeat. Exits `0`, or `3` if any watch failed or is
   paused.
-- `--init`: ask a few questions and write a validated config to `--config`, or
-  `config.json`. Writes nothing if interrupted.
+- `--init`: ask a few questions and write a validated config to `--config`, the
+  first discovered config, or `config.json` if none exists. Writes nothing if interrupted.
 - `--checklist`, `--tick`, `--untick`: print or update document checklists.
   `--expires` records an expiry date with `--tick`.
 - `--ack`, `--snooze`, `--resume`: silence a watch until `--resume`, or until a
   date (00:00 UTC) or for a period such as `7d` or `12h`; or end that.
 - `--history`, `--history-html`: print when slots appeared, or write a static
-  page, without polling.
+  page, without polling. Both require `state_file` or `--state`.
 - `--watch`: choose the watch for these commands: `all`, a full label, a
   destination, a traveller group, or part of a label. An unknown or ambiguous
   name exits `2`. It can be omitted with one watch; `--checklist` and

@@ -284,14 +284,14 @@ def _drop_pending(store: SeenStore, label: str) -> list[dict[str, Any]]:
 def _restore_best_date(
     store: SeenStore, label: str, dropped: Iterable[Mapping[str, Any]]
 ) -> None:
-    """Let slots of dropped ``improved`` alerts count as improved again.
-
-    They were all earlier than the best date before them, so the day after the
-    latest one is never later than that date.
-    """
+    """Restore the baseline that existed before a dropped improved alert."""
     best = store.meta.get("best_dates")
     if not isinstance(best, dict) or label not in best:
         return
+    for item in dropped:
+        if item.get("event_type") == "improved" and item.get("pre_queue_best"):
+            best[label] = str(item["pre_queue_best"])
+            return
     dates = []
     for item in dropped:
         if item.get("event_type") != "improved":
@@ -411,7 +411,14 @@ class Monitor:
             "closest": float("inf") if distance is None else distance,
         }
         preferred = tuple(scores[name] for name in self.config.prefer)
-        return (*preferred, slot.slot_date, slot.slot_time or "")
+        if "earliest" not in self.config.prefer:
+            return (*preferred, slot.slot_date, slot.slot_time or "")
+        time_key = (
+            (0, clock.hour, clock.minute)
+            if clock is not None
+            else (1, 23, 59)
+        )
+        return (*preferred, slot.slot_date, time_key)
 
     def backoff_until(self, watch: Watch, now: datetime) -> datetime | None:
         """Return when the portal allows polling ``watch`` again, if after ``now``."""
@@ -519,7 +526,15 @@ class Monitor:
         today = now.date()
         self._sweep_backoff(now)
         self._sweep_snoozes(now)
-        self._flush_pending(now, alerts)
+        # Retain the established start-of-cycle dispatch order for non-waitlist
+        # held alerts and retries. Waitlist pending items are reconciled by polls.
+        successful_waitlist_labels: set[str] = set()
+        waitlist_pending_start = [
+            item
+            for item in list(self._pending())
+            if isinstance(item, dict) and item.get("event_type") == "waitlist"
+        ]
+        self._flush_pending(now, alerts, excluded_event_types={"waitlist"})
         if bootstrapping:
             LOGGER.info("bootstrap run: recording current slots without slot alerts")
         for watch in self.config.watches:
@@ -565,6 +580,7 @@ class Monitor:
                 continue
 
             if waitlist is not None:
+                successful_waitlist_labels.add(watch.label)
                 warning = self._record_health(watch, now, waitlist=True)
                 if warning:
                     self._deliver_health(warning, alerts, snoozed)
@@ -573,7 +589,8 @@ class Monitor:
                 )
                 continue
 
-            offers.setdefault(watch.label, (watch, []))[1].extend(offered)
+            if self.config.history_enabled:
+                offers.setdefault(watch.label, (watch, []))[1].extend(offered)
             slots = self.filter_slots(watch, offered, today)
             available_keys.extend(slot.key for slot in slots)
             warning = self._record_health(watch, now, slots=slots)
@@ -595,7 +612,7 @@ class Monitor:
                 if previous_best
                 else []
             )
-            if snoozed and not bootstrapping:
+            if snoozed:
                 # Fresh slots stay unseen, so those still open afterwards alert.
                 self._store_current(watch, slots, update_best=False)
                 LOGGER.info(
@@ -626,7 +643,8 @@ class Monitor:
                     created_at=now,
                     event_type=event_type,
                 )
-                self._deliver_or_hold(alert, alerts)
+                pre_queue_best = previous_best if event_type == "improved" else None
+                self._deliver_or_hold(alert, alerts, pre_queue_best=pre_queue_best)
                 generated = True
             if not generated:
                 LOGGER.info("no new slots for %s", watch.label)
@@ -636,6 +654,25 @@ class Monitor:
         for label, (watch, offered) in offers.items():
             if label not in failed_watch_labels:
                 history.record(self.state.meta, watch, offered, now, today)
+        reconcilable_waitlist_items = [
+            item
+            for item in waitlist_pending_start
+            if str(item.get("watch")) in successful_waitlist_labels
+        ]
+        known_watch_labels = {watch.label for watch in self.config.watches}
+        reconcilable_waitlist_ids = {id(item) for item in reconcilable_waitlist_items}
+        reconcilable_waitlist_ids.update(
+            id(item)
+            for item in waitlist_pending_start
+            if item.get("retry_notifiers") is not None
+            and str(item.get("watch")) not in known_watch_labels
+        )
+        self._flush_pending(
+            now,
+            alerts,
+            event_types={"waitlist"},
+            allowed_items=reconcilable_waitlist_ids,
+        )
         self.state.prune(available_keys, failed_watch_labels, today=today)
         self.state.cold = False
         self.failed_watches = failed_watch_labels
@@ -664,7 +701,7 @@ class Monitor:
         snoozed: bool,
     ) -> None:
         """Alert when a waitlist opens or the position on it changes."""
-        if snoozed and not silent:
+        if snoozed:
             return
         records = self.state.meta.get("waitlist")
         if not isinstance(records, dict):
@@ -810,6 +847,7 @@ class Monitor:
         delivered: list[Alert],
         targets: Collection[str] | None = None,
         attempts: int = 0,
+        pre_queue_best: date | None = None,
     ) -> dict[str, Any] | None:
         """Dispatch ``alert``; return a pending retry item if any notifier failed.
 
@@ -851,6 +889,8 @@ class Monitor:
             extra={"event": "alert_retry", "watch": alert.watch.label},
         )
         item = self._serialize_alert(alert)
+        if alert.event_type == "improved" and pre_queue_best:
+            item["pre_queue_best"] = pre_queue_best.isoformat()
         item["retry_notifiers"] = failed
         item["attempts"] = attempts
         return item
@@ -1097,10 +1137,18 @@ class Monitor:
             self.state.meta["pending_alerts"] = pending
         return pending
 
-    def _deliver_or_hold(self, alert: Alert, delivered: list[Alert]) -> None:
+    def _deliver_or_hold(
+        self,
+        alert: Alert,
+        delivered: list[Alert],
+        *,
+        pre_queue_best: date | None = None,
+    ) -> None:
         now = self.clock()
         if self._is_quiet(alert.watch, now) or not self._can_dispatch(alert.watch, now):
             serialized = self._serialize_alert(alert)
+            if alert.event_type == "improved" and pre_queue_best:
+                serialized["pre_queue_best"] = pre_queue_best.isoformat()
             pending = self._pending()
             if serialized not in pending:
                 pending.append(serialized)
@@ -1112,13 +1160,21 @@ class Monitor:
                 extra={"event": "alert_held", "watch": alert.watch.label},
             )
             return
-        retry = self._send(alert, delivered)
+        retry = self._send(alert, delivered, pre_queue_best=pre_queue_best)
         self._mark_dispatched(alert.watch, now)
         if retry is not None:
             self._pending().append(retry)
             self.state.save()
 
-    def _flush_pending(self, now: datetime, delivered: list[Alert]) -> None:
+    def _flush_pending(
+        self,
+        now: datetime,
+        delivered: list[Alert],
+        *,
+        event_types: Collection[str] | None = None,
+        excluded_event_types: Collection[str] | None = None,
+        allowed_items: Collection[int] | None = None,
+    ) -> None:
         """Deliver held alerts and retry failed deliveries.
 
         Held alerts wait for quiet hours and the throttle. Retries (items with
@@ -1134,7 +1190,19 @@ class Monitor:
         known_ids = {notifier_id for notifier_id, _ in self._notifier_ids()}
         remaining: list[dict[str, Any]] = []
         for item in pending:
+            event_type = str(item.get("event_type", "new"))
+            if allowed_items is not None and id(item) not in allowed_items:
+                remaining.append(item)
+                continue
+            if event_types is not None and event_type not in event_types:
+                remaining.append(item)
+                continue
+            if excluded_event_types is not None and event_type in excluded_event_types:
+                remaining.append(item)
+                continue
             label = str(item.get("watch"))
+            if event_type == "waitlist" and is_snoozed(self.state, label, now):
+                continue
             watch = watches.get(label)
             retry_ids = item.get("retry_notifiers")
             is_retry = retry_ids is not None
@@ -1171,10 +1239,16 @@ class Monitor:
                     message=item.get("message"),
                 )
                 attempts = int(item.get("attempts", 0))
+                pre_queue_best = None
+                if item.get("pre_queue_best"):
+                    try:
+                        pre_queue_best = date.fromisoformat(str(item["pre_queue_best"]))
+                    except ValueError:
+                        pre_queue_best = None
             except (KeyError, TypeError, ValueError):
                 continue
             if not is_retry:
-                retry = self._send(alert, delivered)
+                retry = self._send(alert, delivered, pre_queue_best=pre_queue_best)
                 self._mark_dispatched(watch, now)
             else:
                 targets = (
@@ -1190,7 +1264,13 @@ class Monitor:
                         extra={"event": "alert_dropped", "watch": watch.label},
                     )
                     continue
-                retry = self._send(alert, delivered, targets, attempts)
+                retry = self._send(
+                    alert,
+                    delivered,
+                    targets,
+                    attempts,
+                    pre_queue_best=pre_queue_best,
+                )
             if retry is not None:
                 remaining.append(retry)
         self.state.meta["pending_alerts"] = remaining

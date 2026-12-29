@@ -5,13 +5,15 @@ import io
 import json
 import logging
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from unittest.mock import patch
 
-from openclaw import history, readiness
+from openclaw import history, readiness, state_commands
 from openclaw.calendar_invite import build_ics, google_calendar_link
 from openclaw.cli import EXIT_ALERTS, EXIT_CONFIG_ERROR, EXIT_LOCKED, EXIT_NO_SLOTS, main
 from openclaw.config import ConfigError, parse_config
@@ -182,6 +184,18 @@ class RankingTests(MonitorCase):
             with self.subTest(raw=raw):
                 self.assertIsNone(parse_slot_time(raw))
 
+    def test_earliest_preference_uses_clock_time_on_the_same_day(self):
+        slots = [
+            slot(SOON, "10:00", 1),
+            slot(SOON, "9:00", 1),
+        ]
+        monitor = self.monitor(make_config(slots, top={"prefer": ["earliest"]}))
+        monitor.run_once()
+        self.assertEqual(
+            [item.slot_time for item in self.collector.alerts[-1].slots],
+            ["9:00", "10:00"],
+        )
+
 
 class CalendarTests(MonitorCase):
     def test_entry_uses_the_timezone_of_the_centre(self):
@@ -233,14 +247,16 @@ class CalendarTests(MonitorCase):
 
 class HistoryTests(MonitorCase):
     def test_records_openings_after_the_first_poll(self):
-        monitor = self.monitor(make_config([slot(SOON)]))
+        monitor = self.monitor(make_config([slot(SOON)], top={"history": True}))
         monitor.run_once()
         watch = monitor.config.watches[0]
         self.assertEqual(history.openings(monitor.state.meta, watch), [])
         self.assertEqual(history.tracked_since(monitor.state.meta, watch), NOW)
 
         self.now += timedelta(hours=1)
-        monitor.config = make_config([slot(SOON), slot(LATER, "10:00", 2)])
+        monitor.config = make_config(
+            [slot(SOON), slot(LATER, "10:00", 2)], top={"history": True}
+        )
         monitor.run_once()
         monitor.run_once()
         found = history.openings(monitor.state.meta, watch)
@@ -248,22 +264,24 @@ class HistoryTests(MonitorCase):
         self.assertEqual(found[0].seen, self.now)
 
     def test_filter_changes_are_not_openings(self):
-        monitor = self.monitor(make_config([slot(SOON, seats=1)], min_seats=2))
+        monitor = self.monitor(
+            make_config([slot(SOON, seats=1)], min_seats=2, top={"history": True}),
+        )
         monitor.run_once()
-        monitor.config = make_config([slot(SOON, seats=1)])
+        monitor.config = make_config([slot(SOON, seats=1)], top={"history": True})
         monitor.run_once()
         self.assertEqual(history.openings(monitor.state.meta, monitor.config.watches[0]), [])
         self.assertEqual(self.events(), ["new"])
 
     def test_history_is_bounded(self):
-        monitor = self.monitor(make_config())
+        monitor = self.monitor(make_config(top={"history": True}))
         monitor.run_once()
         self.now += timedelta(hours=1)
-        monitor.config = make_config([slot(LATER)])
+        monitor.config = make_config([slot(LATER)], top={"history": True})
         monitor.run_once()
         self.now += timedelta(hours=1)
         many = [slot(SOON, f"{n // 60:02d}:{n % 60:02d}") for n in range(600)]
-        monitor.config = make_config([slot(LATER), *many])
+        monitor.config = make_config([slot(LATER), *many], top={"history": True})
         monitor.run_once()
         watch = monitor.config.watches[0]
         found = history.openings(monitor.state.meta, watch)
@@ -272,12 +290,13 @@ class HistoryTests(MonitorCase):
         self.assertTrue(history.opening_text(found[0]).endswith("and 595 more"))
         with patch.object(history, "MAX_OPENINGS", 1):
             self.now += timedelta(hours=1)
-            monitor.config = make_config([slot("2030-03-01")])
+            monitor.config = make_config([slot("2030-03-01")], top={"history": True})
             monitor.run_once()
         self.assertEqual(len(history.openings(monitor.state.meta, watch)), 1)
 
     def test_watches_sharing_a_label_share_one_history(self):
-        first, second = make_config([slot(SOON)]), make_config([slot(LATER)])
+        first = make_config([slot(SOON)], top={"history": True})
+        second = make_config([slot(LATER)], top={"history": True})
         both = dataclasses.replace(first, watches=(*first.watches, *second.watches))
         monitor = self.monitor(both)
         for _ in range(3):
@@ -285,11 +304,48 @@ class HistoryTests(MonitorCase):
             monitor.run_once()
         self.assertEqual(history.openings(monitor.state.meta, both.watches[0]), [])
 
+    def test_history_is_not_recorded_by_default(self):
+        monitor = self.monitor(make_config([slot(SOON)]))
+        monitor.run_once()
+        self.now += timedelta(hours=1)
+        monitor.config = make_config([slot(SOON), slot(LATER)])
+        monitor.run_once()
+        self.assertNotIn("history", monitor.state.meta)
+
     def test_when_to_check_needs_enough_data(self):
         watch = Watch("IE", "FR", "Dublin")
         found = [history.Opening(NOW + timedelta(days=7 * n), ()) for n in range(5)]
         self.assertIn("not enough data", history.when_to_check(found[:4], watch))
         self.assertIn("Monday (5), at 09:00-09:59 (5) UTC", history.when_to_check(found, watch))
+
+    def test_new_openings_sort_slot_times_chronologically_before_the_cap(self):
+        watch = Watch("IE", "FR", "Dublin")
+        today = date(2030, 1, 1)
+        day = date(2030, 2, 1)
+        meta = {}
+        history.record(meta, watch, [], NOW, today)
+        offered = [
+            Slot(watch, day, f"10:{minute:02d}")
+            for minute in range(history.MAX_SLOTS_PER_OPENING)
+        ]
+        offered.append(Slot(watch, day, "9:00"))
+        offered.append(Slot(watch, day, "unknown"))
+        offered.append(Slot(watch, day))
+
+        history.record(meta, watch, offered, NOW + timedelta(hours=1), today)
+
+        events = meta["history"][watch.label]["events"]
+        self.assertEqual(len(events), history.MAX_SLOTS_PER_OPENING)
+        self.assertEqual(
+            [item["time"] for item in events],
+            ["9:00", *(f"10:{minute:02d}" for minute in range(19))],
+        )
+        self.assertEqual(events[0]["more"], 3)
+        opening = history.openings(meta, watch)[0]
+        self.assertEqual(
+            [item[1] for item in opening.slots],
+            ["9:00", *(f"10:{minute:02d}" for minute in range(19))],
+        )
 
     def test_page_escapes_text_and_leaves_out_private_data(self):
         config = make_config(
@@ -307,6 +363,54 @@ class HistoryTests(MonitorCase):
 
 
 class SnoozeTests(MonitorCase):
+    def test_dropped_improvement_restores_prequeue_baseline_for_later_improvement(self):
+        extra = {"alert_on": ["improved"]}
+        monitor = self.monitor(make_config([slot(LATER)], **extra))
+        monitor.run_once()
+        quiet = {"start": "09:00", "end": "10:00", "timezone": "UTC"}
+        monitor.config = make_config(
+            [slot(LATER), slot(SOON)],
+            top={"quiet_hours": quiet},
+            **extra,
+        )
+        monitor.run_once()
+        held = monitor.state.meta["pending_alerts"]
+        self.assertEqual(held[0]["pre_queue_best"], LATER)
+
+        snooze_watch(monitor.state, LABEL, NOW + timedelta(hours=1))
+        self.now += timedelta(hours=2)
+        monitor.config = make_config([slot(LATER), slot("2030-02-10")], **extra)
+        monitor.run_once()
+        self.assertEqual(self.events(), ["improved"])
+        self.assertEqual(
+            [item.slot_date for item in self.collector.alerts[-1].slots],
+            [date(2030, 2, 10)],
+        )
+
+    def test_bootstrap_before_first_slot_poll_leaves_slots_unseen_when_resumed(self):
+        config = make_config([slot(SOON)])
+        monitor = self.monitor(config, bootstrap=True)
+        snooze_watch(monitor.state, LABEL, NOW + timedelta(hours=1))
+        monitor.run_once()
+        self.assertEqual(self.events(), [])
+        resume_watch(monitor.state, LABEL)
+        monitor.run_once()
+        self.assertEqual(self.events(), ["new"])
+
+    def test_bootstrap_before_first_waitlist_poll_alerts_when_resumed(self):
+        config = make_config(
+            mode="waitlist",
+            options={"waitlist": {"open": True, "position": 3}},
+        )
+        monitor = self.monitor(config, bootstrap=True)
+        label = config.watches[0].label
+        snooze_watch(monitor.state, label, NOW + timedelta(hours=1))
+        monitor.run_once()
+        self.assertEqual(self.events(), [])
+        resume_watch(monitor.state, label)
+        monitor.run_once()
+        self.assertEqual(self.events(), ["waitlist"])
+
     def test_snoozed_watch_is_silent_then_reports_what_is_still_open(self):
         monitor = self.monitor(make_config([slot(LATER)]))
         monitor.run_once()
@@ -363,6 +467,41 @@ class SnoozeTests(MonitorCase):
         self.assertEqual(self.events(), ["improved"])
         self.assertEqual([s.slot_date for s in self.collector.alerts[0].slots], [date(2030, 2, 5)])
 
+    def test_failed_improved_delivery_retains_pre_queue_baseline(self):
+        extra = {"alert_on": ["improved"]}
+        monitor = self.monitor(make_config([slot(LATER)], **extra))
+        monitor.run_once()
+        self.collector.fail = True
+        monitor.config = make_config([slot(LATER), slot(SOON)], **extra)
+        monitor.run_once()
+        pending = monitor.state.meta["pending_alerts"]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["event_type"], "improved")
+        self.assertEqual(pending[0]["pre_queue_best"], LATER)
+        snooze_watch(monitor.state, LABEL, NOW + timedelta(hours=1))
+        self.assertEqual(monitor.state.meta["best_dates"][LABEL], LATER)
+
+    def test_failed_send_of_released_improvement_retains_baseline_for_retry(self):
+        extra = {"alert_on": ["improved"]}
+        monitor = self.monitor(make_config([slot(LATER)], **extra))
+        monitor.run_once()
+        quiet = {"start": "09:00", "end": "10:00", "timezone": "UTC"}
+        monitor.config = make_config(
+            [slot(LATER), slot(SOON)],
+            top={"quiet_hours": quiet},
+            **extra,
+        )
+        monitor.run_once()
+        held = monitor.state.meta["pending_alerts"]
+        self.assertEqual(held[0]["pre_queue_best"], LATER)
+
+        self.now += timedelta(hours=2)
+        self.collector.fail = True
+        monitor.run_once()
+        retry = monitor.state.meta["pending_alerts"]
+        retry_item = next(item for item in retry if "retry_notifiers" in item)
+        self.assertEqual(retry_item["pre_queue_best"], LATER)
+
     def test_slots_from_the_oldest_state_format_alert_after_a_snooze(self):
         config = make_config([slot(SOON)])
         key = Slot(config.watches[0], date(2030, 2, 5)).key
@@ -377,6 +516,70 @@ class SnoozeTests(MonitorCase):
 
 
 class WaitlistTests(MonitorCase):
+    def test_snoozed_watch_drops_preexisting_pending_waitlist_alert(self):
+        config = make_config(mode="waitlist", options={"waitlist": {"open": True}})
+        monitor = self.monitor(config)
+        label = config.watches[0].label
+        monitor.state.meta["snoozed"] = {label: {"until": None}}
+        monitor.state.meta["pending_alerts"] = [{
+            "watch": label,
+            "event_type": "waitlist",
+            "created_at": NOW.isoformat(),
+            "message": "the waitlist is open",
+            "slots": [],
+        }]
+
+        monitor.run_once()
+
+        self.assertEqual(self.events(), [])
+        self.assertEqual(monitor.state.meta["pending_alerts"], [])
+
+    def test_opening_held_then_closed_is_dropped_when_flushed(self):
+        quiet = {"quiet_hours": {"start": "22:00", "end": "07:00", "timezone": "UTC"}}
+        monitor = self.monitor(make_config())
+        monitor.config = make_config(
+            mode="waitlist",
+            options={"waitlist": {"open": True, "position": 8}},
+            top=quiet,
+        )
+        self.now = NOW.replace(hour=23)
+        monitor.run_once()
+        self.assertEqual(len(monitor.state.meta["pending_alerts"]), 1)
+
+        self.now = NOW.replace(hour=8)
+        monitor.config = make_config(
+            mode="waitlist",
+            options={"waitlist": {"open": False}},
+            top=quiet,
+        )
+        monitor.run_once()
+        self.assertEqual(self.events(), [])
+        self.assertEqual(monitor.state.meta["pending_alerts"], [])
+
+    def test_pending_waitlist_alert_is_not_flushed_after_failed_poll(self):
+        monitor = self.monitor(make_config())
+        monitor.config = make_config(
+            mode="waitlist",
+            options={"waitlist": {"open": True, "position": 4}},
+        )
+        waitlist_label = monitor.config.watches[0].label
+        monitor.state.meta["pending_alerts"] = [{
+            "watch": waitlist_label,
+            "event_type": "waitlist",
+            "created_at": NOW.isoformat(),
+            "message": "the waitlist is open",
+            "slots": [],
+        }]
+        monitor.state.save()
+        with patch.object(
+            monitor,
+            "fetch_waitlist",
+            side_effect=ProviderError("temporary waitlist failure"),
+        ):
+            monitor.run_once()
+        self.assertEqual(len(monitor.state.meta["pending_alerts"]), 1)
+        self.assertEqual(self.events(), [])
+
     def test_held_alert_is_replaced_and_dropped_when_untrue(self):
         quiet = {"quiet_hours": {"start": "22:00", "end": "07:00", "timezone": "UTC"}}
 
@@ -520,7 +723,11 @@ class MigrationTests(MonitorCase):
     """State files written before these features existed keep working."""
 
     def test_older_state_files_are_kept(self):
-        config = make_config([slot(SOON)], checklist=["Photos"])
+        config = make_config(
+            [slot(SOON)],
+            checklist=["Photos"],
+            top={"history": True},
+        )
         key = Slot(config.watches[0], date.fromisoformat(SOON)).key
         layouts = {
             "list": [key],
@@ -617,6 +824,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("no alerts until", self.run_cli("--watch", "ES", "--snooze", "12h")[1])
 
     def test_history_commands(self):
+        self.write(history=True)
         self.assertIn("no history yet", self.run_cli("--history")[1])
         self.run_cli("--once", "--bootstrap")
         self.assertIn("0 opening(s) since", self.run_cli("--history")[1])
@@ -624,6 +832,45 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.run_cli("--history-html", str(page))[0], EXIT_NO_SLOTS)
         self.assertIn("Visa slot availability history", page.read_text(encoding="utf-8"))
         self.assertEqual([item.name for item in page.parent.iterdir()], ["index.html"])
+
+    def test_concurrent_history_exports_use_separate_temporary_files(self):
+        config = parse_config(json.loads(self.config.read_text(encoding="utf-8")))
+        page = self.dir / "site" / "index.html"
+        replacing = Barrier(2)
+        real_replace = state_commands.os.replace
+
+        def wait_then_replace(source, destination):
+            replacing.wait(timeout=5)
+            return real_replace(source, destination)
+
+        with patch("openclaw.state_commands.os.replace", side_effect=wait_then_replace):
+            with patch("builtins.print"):
+                with ThreadPoolExecutor(max_workers=2) as workers:
+                    exports = [
+                        workers.submit(
+                            state_commands.write_history_page, config, config.watches, page
+                        )
+                        for _ in range(2)
+                    ]
+                    for export in exports:
+                        export.result(timeout=10)
+
+        self.assertIn("Visa slot availability history", page.read_text(encoding="utf-8"))
+        self.assertEqual([item.name for item in page.parent.iterdir()], ["index.html"])
+
+    def test_history_commands_require_a_state_file(self):
+        self.write(state_file=None)
+        for args in (("--history",), ("--history-html", str(self.dir / "history.html"))):
+            with self.subTest(args=args):
+                code, output = self.run_cli(*args)
+                self.assertEqual(code, EXIT_CONFIG_ERROR)
+                self.assertIn("history commands need a state file", output)
+
+    def test_history_commands_accept_state_override(self):
+        self.write(state_file=None)
+        code, output = self.run_cli("--state", str(self.state), "--history")
+        self.assertEqual(code, EXIT_NO_SLOTS)
+        self.assertIn("no history yet", output)
 
     def test_wrong_use_is_a_config_error(self):
         for args in (

@@ -255,7 +255,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return EXIT_CONFIG_ERROR
     if args.init:
-        path = Path(args.config or DEFAULT_CONFIG_PATHS[0]).expanduser()
+        path = (
+            Path(args.config).expanduser()
+            if args.config
+            else next(
+                (candidate for candidate in DEFAULT_CONFIG_PATHS if candidate.is_file()),
+                Path("config.json"),
+            )
+        )
         try:
             run_wizard(path)
         except ConfigError as exc:
@@ -376,6 +383,8 @@ def _uses_saved_state(args: argparse.Namespace) -> bool:
 def _run_state_command(args: argparse.Namespace, config: Config) -> None:
     """Run a command that only uses the config and the state file."""
     read_only = args.checklist or args.history or args.history_html is not None
+    if (args.history or args.history_html is not None) and config.state_file is None:
+        raise ConfigError("history commands need a state file: set 'state_file' or pass --state")
     watches = state_commands.select_watches(config, args.watch or ("all" if read_only else None))
     if args.checklist:
         state_commands.print_checklists(config, watches)

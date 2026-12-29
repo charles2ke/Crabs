@@ -133,8 +133,10 @@ closing is only logged. Open Claw never joins a list or confirms a place.
 ```
 
 `open_value` defaults to `true`. `mock` takes `{"open": true, "position": 12}`.
-The other providers reject waitlist mode, because no permitted waitlist endpoint
-is known for them.
+The other built-in providers reject waitlist mode, because no permitted waitlist endpoint
+is known for them. Offline configuration validation checks these built-in
+waitlist settings; `http-json` also checks its paths before making a request.
+Private providers define their own waitlist options.
 
 ## Adding a provider
 

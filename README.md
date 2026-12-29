@@ -51,7 +51,7 @@ portal.
 - `--init` creates a config by asking a few questions.
 - Opt-in [application readiness](docs/readiness.md): document checklists,
   traveller groups, calendar entries, slot ranking, and `--ack`/`--snooze`.
-- Local availability history, with an optional static web page, and waitlist
+- Opt-in local availability history, with an optional static web page, and waitlist
   alerts where a portal exposes them.
 - `--list-slots` shows what a portal offers right now and which slots your
   filters keep, without alerting or touching state.

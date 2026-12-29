@@ -7,7 +7,7 @@ import urllib.parse
 from datetime import date, datetime
 from typing import Any, Mapping
 
-from ..auth import normalize_query_key, redact_url
+from ..auth import is_sensitive_query_key, normalize_query_key, redact_url
 from ..models import Slot, WaitlistStatus, Watch
 from .base import AuthenticationError, ChallengeError, ProviderError, RateLimitError
 
@@ -113,7 +113,7 @@ def fallback_booking_url(options: Mapping[str, Any]) -> str:
 
 
 def redact_booking_url(url: str | None) -> str | None:
-    """Redact common personal identifiers from booking-link query parameters."""
+    """Redact personal identifiers and credential material from booking links."""
     if not url:
         return None
     try:
@@ -121,14 +121,24 @@ def redact_booking_url(url: str | None) -> str | None:
     except ValueError:
         return None
 
-    query_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    redacted = [
-        (key, "<redacted>" if normalize_query_key(key) in _PII_QUERY_KEYS else value)
-        for key, value in query_pairs
-    ]
+    netloc = parsed.netloc.rsplit("@", 1)[1] if "@" in parsed.netloc else parsed.netloc
+    # Some endpoints accept ';' as a query separator. Split it explicitly,
+    # rather than letting it remain embedded in a value and bypass key checks.
+    query_pairs: list[tuple[str, str]] = []
+    for segment in re.split(r"[;&]", parsed.query):
+        query_pairs.extend(
+            urllib.parse.parse_qsl(segment, keep_blank_values=True)
+        )
+    redacted = []
+    for key, value in query_pairs:
+        if is_sensitive_query_key(key) or normalize_query_key(key).endswith("key"):
+            continue
+        redacted.append(
+            (key, "<redacted>" if normalize_query_key(key) in _PII_QUERY_KEYS else value)
+        )
     query_text = urllib.parse.urlencode(redacted, doseq=True)
     return urllib.parse.urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, query_text, parsed.fragment)
+        (parsed.scheme, netloc, parsed.path, query_text, "")
     )
 
 

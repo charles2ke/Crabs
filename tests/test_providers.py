@@ -509,8 +509,51 @@ class PartnerBookingUrlTests(unittest.TestCase):
             "&PHONE=%3Credacted%3E&centreName=Dublin&username=ann",
         )
 
+    def test_redacts_credentials_across_semicolon_query_and_removes_fragment_and_userinfo(self):
+        url = redact_booking_url(
+            "https:" + "//ann:secret@" + "book.invalid/visit"
+            "?lang=en;api_key=SECRET&subscription-key=SECRET"
+            "&email=ann@example.invalid#token=secret"
+        )
+        self.assertEqual(
+            url,
+            "https://book.invalid/visit?"
+            "lang=en&email=%3Credacted%3E",
+        )
+
 
 class AdapterHttpStatusTests(unittest.TestCase):
+    def test_portal_adapters_reject_waitlist_before_any_request(self):
+        for provider in (
+            VfsGlobalProvider(), TlscontactProvider(),
+            BlsInternationalProvider(), VisametricProvider(),
+        ):
+            watch = Watch(
+                "IE", "FR", "Dublin", provider=provider.name, mode="waitlist",
+                options={"url": "https://example.invalid",
+                         "waitlist": {"open_key": "status"}},
+            )
+            with self.subTest(provider=provider.name):
+                with patch.object(provider, "_payload") as payload:
+                    with self.assertRaisesRegex(ProviderError, "does not support waitlist mode"):
+                        provider.fetch_waitlist(watch)
+                    payload.assert_not_called()
+
+    def test_http_json_validates_waitlist_before_any_request(self):
+        provider = HttpJsonProvider()
+        for settings in (None, {}, {"open_key": ""}, {"open_key": "list..state"},
+                         {"open_key": "state", "position_key": []}):
+            for auth in ({"type": "none"}, {"type": "basic"}):
+                watch = Watch(
+                    "IE", "FR", "Dublin", provider="http-json", mode="waitlist",
+                    options={"url": "https://example.invalid", "waitlist": settings, "auth": auth},
+                )
+                with self.subTest(settings=settings, auth=auth):
+                    with patch.object(provider, "_payload") as payload:
+                        with self.assertRaisesRegex(ProviderError, "waitlist"):
+                            provider.fetch_waitlist(watch)
+                        payload.assert_not_called()
+
     @staticmethod
     def _vfs_failing_with(error):
         provider = VfsGlobalProvider()

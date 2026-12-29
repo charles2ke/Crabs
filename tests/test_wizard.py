@@ -3,6 +3,8 @@
 import io
 import json
 import logging
+import os
+import stat
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -92,17 +94,48 @@ class WizardTests(unittest.TestCase):
                 "https://" + "user:pw" + "@example.invalid/slots",
                 "https://example.invalid/slots?api_key=secret",
                 "https://example.invalid/slots?subscription-key=secret",
+                "https://example.invalid/slots?filter=all;api_key=secret",
                 "https://example.invalid/slots?api_key=${PART}secret",
                 "https://example.invalid/slots#token=secret",
-                "https://example.invalid/slots?api_key=${OPENCLAW_API_KEY}",
+                "https://example.invalid/slots#meta=all;token=secret",
+                "https://example.invalid/slots?api_key=${OPENCLAW_API_KEY};region=ie",
             ],
         )
         self.assertEqual(
             data["watches"][0]["options"]["url"],
-            "https://example.invalid/slots?api_key=${OPENCLAW_API_KEY}",
+            "https://example.invalid/slots?api_key=${OPENCLAW_API_KEY};region=ie",
         )
         self.assertEqual(self.validate(), EXIT_NO_SLOTS)
-        self.assertEqual(sum("contains a secret" in line for line in self.said), 5)
+        self.assertEqual(sum("contains a secret" in line for line in self.said), 7)
+
+    def test_next_steps_use_module_commands(self):
+        self.run_wizard()
+        commands = [line.strip() for line in self.said if "--config" in line]
+        self.assertEqual(len(commands), 3)
+        self.assertTrue(
+            all(command.startswith(f'python -m openclaw --config "{self.path}" ') for command in commands)
+        )
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_config_is_created_owner_only(self):
+        self.run_wizard()
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+
+    def test_failed_atomic_replace_keeps_existing_config(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text("original config", encoding="utf-8")
+        answers = Answers({"Choice": ["mock", "console"]})
+
+        def ask(question):
+            if question.startswith(f"{self.path} exists. Replace it?"):
+                return "y"
+            return answers(question)
+
+        with patch("openclaw.wizard.os.replace", side_effect=OSError("replace failed")):
+            with self.assertRaisesRegex(ConfigError, "cannot write"):
+                run_wizard(self.path, ask, self.said.append)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "original config")
+        self.assertEqual(list(self.path.parent.glob(f".{self.path.name}.*.tmp")), [])
 
     def test_invalid_answers_are_asked_again(self):
         data = self.run_wizard(
@@ -134,7 +167,11 @@ class WizardTests(unittest.TestCase):
 
         with self.assertRaises(ConfigError):
             run_wizard(self.path, ask, self.said.append)
-        with patch("builtins.input", ask), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        with (
+            patch("openclaw.cli.run_wizard", side_effect=ConfigError("setup cancelled")),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
             self.assertEqual(main(["--init", "--config", str(self.path)]), EXIT_CONFIG_ERROR)
         self.assertFalse(self.path.exists())
 

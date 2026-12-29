@@ -35,6 +35,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.poll_interval, 300.0)
         self.assertEqual(config.notifiers, ({"type": "console"},))
         self.assertIsNone(config.earliest)
+        self.assertFalse(config.history_enabled)
+
+    def test_history_enabled_accepts_boolean_values(self):
+        self.assertFalse(parse_config({**BASE, "history": False}).history_enabled)
+        self.assertTrue(parse_config({**BASE, "history": True}).history_enabled)
+
+    def test_history_enabled_rejects_non_boolean_values(self):
+        for value in (None, 0, 1, "true", "false", [], {}):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                ConfigError, "'history' must be true or false"
+            ):
+                parse_config({**BASE, "history": value})
 
     def test_date_window(self):
         config = parse_config({**BASE, "earliest": "2026-09-01", "latest": "2026-12-31"})
@@ -164,6 +176,58 @@ class ConfigTests(unittest.TestCase):
                         ]
                     }
                 )
+
+    def test_waitlist_config_validation_is_offline(self):
+        base = {**BASE["watches"][0], "mode": "waitlist"}
+        invalid = (
+            ("mock", {}),
+            ("mock", {"waitlist": {}}),
+            ("mock", {"waitlist": {"open": True, "position": "first"}}),
+            ("http-json", {}),
+            ("http-json", {"waitlist": []}),
+            ("http-json", {"waitlist": {"open_key": ""}}),
+            ("http-json", {"waitlist": {"open_key": "list..open"}}),
+            ("http-json", {"waitlist": {"open_key": "open", "position_key": 7}}),
+        )
+        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+            for provider, options in invalid:
+                with self.subTest(provider=provider, options=options):
+                    with self.assertRaises(ConfigError):
+                        parse_config(
+                            {"watches": [{**base, "provider": provider, "options": options}]}
+                        )
+            for provider, options in (
+                ("mock", {"waitlist": {"open": False, "position": 0}}),
+                ("HTTP-JSON", {"waitlist": {"open_key": "list.open"}}),
+                ("private-provider", {}),
+            ):
+                with self.subTest(provider=provider):
+                    parse_config(
+                        {"watches": [{**base, "provider": provider, "options": options}]}
+                    )
+
+    def test_builtin_slot_adapters_reject_waitlist_config(self):
+        for provider in ("vfs-global", "tlscontact", "bls-international", "VISAMETRIC"):
+            with self.subTest(provider=provider), self.assertRaisesRegex(
+                ConfigError, "does not support waitlist mode"
+            ):
+                parse_config(
+                    {"watches": [{**BASE["watches"][0], "provider": provider, "mode": "waitlist"}]}
+                )
+
+    def test_validate_config_rejects_bad_waitlist_without_network(self):
+        from openclaw.cli import EXIT_CONFIG_ERROR, main
+
+        watch = {
+            **BASE["watches"][0], "provider": "http-json", "mode": "waitlist",
+            "options": {"url": "https://example.invalid", "waitlist": {}},
+        }
+        with patch.object(Path, "read_text", return_value=json.dumps({"watches": [watch]})):
+            with patch("urllib.request.urlopen", side_effect=AssertionError("network")) as request:
+                self.assertEqual(
+                    main(["--config", "unused.json", "--validate-config"]), EXIT_CONFIG_ERROR
+                )
+                request.assert_not_called()
 
     def test_rejects_bad_poll_interval(self):
         with self.assertRaises(ConfigError):

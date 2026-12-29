@@ -7,7 +7,9 @@ as ``${VAR}`` references for the user to set in the environment.
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -65,10 +67,29 @@ def run_wizard(path: Path, ask: Ask = input, say: Say = print) -> bool:
     except (EOFError, KeyboardInterrupt) as exc:
         raise ConfigError("setup cancelled; nothing was written") from exc
     _validate(config)
+    temporary: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        temporary = None
     except OSError as exc:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
         raise ConfigError(f"cannot write {path}: {exc}") from exc
     _next_steps(config, path, say)
     return True
@@ -210,7 +231,7 @@ def _next_steps(config: dict[str, Any], path: Path, say: Say) -> None:
         say("Set these environment variables before running it:")
         for name in names:
             say(f"  export {name}='...'")
-    command = f'openclaw --config "{path}"'
+    command = f'python -m openclaw --config "{path}"'
     say("Then:")
     say(f"  {command} --validate-config")
     say(f"  {command} --test-notifiers")
@@ -337,7 +358,9 @@ def _refuse_secrets(url: str) -> None:
     wrong guess only asks the user to use a variable.
     """
     parsed = urllib.parse.urlsplit(url)
-    values = urllib.parse.parse_qsl(parsed.query) + urllib.parse.parse_qsl(parsed.fragment)
+    values = urllib.parse.parse_qsl(parsed.query.replace(";", "&")) + urllib.parse.parse_qsl(
+        parsed.fragment.replace(";", "&")
+    )
     if "@" in parsed.netloc or any(
         (is_sensitive_query_key(key) or normalize_query_key(key).endswith("key"))
         and not ENV_PATTERN.fullmatch(value)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from contextlib import ExitStack
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -236,11 +237,30 @@ def write_history_page(config: Config, watches: Iterable[Watch], path: Path) -> 
     store = SeenStore(config.state_file)
     slot_watches = [watch for watch in _unique(watches) if watch.mode != "waitlist"]
     page = history.render_html(store.meta, slot_watches, datetime.now(timezone.utc))
-    temporary = path.with_name(path.name + ".tmp")
+    temporary: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary.write_text(page, encoding="utf-8")
+        for _ in range(10):
+            candidate = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                output = candidate.open("x", encoding="utf-8")
+            except FileExistsError:
+                continue
+            temporary = candidate
+            with output:
+                output.write(page)
+            break
+        else:
+            raise FileExistsError("could not create a unique temporary history page")
+        assert temporary is not None
         os.replace(temporary, path)
+        temporary = None
     except OSError as exc:
         raise ConfigError(f"cannot write history page {path}: {exc}") from exc
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
     print(f"History page written to {path}")

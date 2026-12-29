@@ -65,6 +65,8 @@ class Config:
     prefer: tuple[str, ...] = ()
     #: Length of the calendar entry added to slot alerts; ``None`` adds none.
     calendar_minutes: int | None = None
+    #: Whether to record unfiltered availability history.
+    history_enabled: bool = False
 
 
 def missing_env_vars(value: Any) -> tuple[str, ...]:
@@ -501,6 +503,28 @@ def parse_config(data: Mapping[str, Any]) -> Config:
             raise ConfigError(f"watch 'mode' must be one of: {', '.join(WATCH_MODES)}")
         if mode == "waitlist" and "alert_on" in entry:
             raise ConfigError("watch 'alert_on' does not apply to waitlist mode; remove it")
+        if mode == "waitlist":
+            from .providers.base import ProviderError
+            from .providers.http_json import (
+                UNSUPPORTED_WAITLIST_PROVIDERS,
+                validate_waitlist_settings,
+            )
+
+            # Private registered providers define their own waitlist options.
+            provider = str(entry.get("provider", "mock")).lower()
+            if provider in UNSUPPORTED_WAITLIST_PROVIDERS:
+                raise ConfigError(f"provider {provider!r} does not support waitlist mode")
+            try:
+                if provider == "http-json":
+                    validate_waitlist_settings(options.get("waitlist"))
+                elif provider == "mock":
+                    from .providers._portal_common import parse_waitlist
+
+                    parse_waitlist(
+                        options.get("waitlist"), {"open_key": "open", "position_key": "position"}
+                    )
+            except ProviderError as exc:
+                raise ConfigError(str(exc)) from exc
         group = entry.get("travellers")
         if group is not None and (not isinstance(group, str) or group not in groups):
             raise ConfigError(
@@ -574,6 +598,9 @@ def parse_config(data: Mapping[str, Any]) -> Config:
         raise ConfigError("'jitter' cannot be negative")
 
     state_file = data.get("state_file")
+    history_enabled = data.get("history", False)
+    if not isinstance(history_enabled, bool):
+        raise ConfigError("'history' must be true or false")
     return Config(
         watches=tuple(watches),
         notifiers=tuple(dict(spec) for spec in raw_notifiers),
@@ -605,6 +632,7 @@ def parse_config(data: Mapping[str, Any]) -> Config:
         heartbeat=_parse_heartbeat(data.get("heartbeat")),
         prefer=_parse_prefer(data.get("prefer")),
         calendar_minutes=_parse_calendar(data.get("calendar")),
+        history_enabled=history_enabled,
     )
 
 

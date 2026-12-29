@@ -15,7 +15,7 @@ python -m openclaw -c examples/family_readiness.json --checklist
 ## Setup wizard
 
 ```bash
-python -m openclaw --init                      # writes config.json
+python -m openclaw --init                      # uses an existing config, or config.json
 python -m openclaw --init --config paris.json  # or another path
 ```
 
@@ -85,7 +85,7 @@ python -m openclaw --watch FR --snooze 7d           # or 12h, or 2027-02-01 (UTC
 python -m openclaw --watch FR --resume
 ```
 
-A snoozed watch is still polled and its history still recorded, but it sends no
+A snoozed watch is still polled and its history still recorded if enabled, but it sends no
 alerts, including health warnings, and its queued alerts are dropped. Slots
 that are still open when it wakes are alerted then. With only `improved` in
 `alert_on`, that means slots better than the best one already announced. `--stats` shows
@@ -111,7 +111,9 @@ python -m openclaw --history
 python -m openclaw --history-html history.html
 ```
 
-Open Claw records when slots appear, before your filters are applied. The first
+Set `"history": true` at the top level of the config to enable recording.
+Turning it off stops recording but does not erase previously saved history.
+Open Claw then records when slots appear, before your filters are applied. The first
 poll is only a baseline. After five openings, `--history` also shows the
 weekdays and hours they appeared most often. This describes the past and
 predicts nothing, and times are only as precise as your poll interval. It keeps
