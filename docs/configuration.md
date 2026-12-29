@@ -117,6 +117,9 @@ parameters or fragment delimiters. Placeholders in hosts, paths, and fragment
 routes expand normally; a whole URL placeholder is expanded unchanged.
 Placeholders in ordinary settings, headers, form mappings, and query-mapping
 values retain normal expansion.
+When upgrading, store raw query or fragment values rather than pre-encoded
+values: `abc+def` is encoded as `abc%2Bdef`, while an already encoded
+`abc%2Bdef` becomes `abc%252Bdef`.
 
 ## CLI
 

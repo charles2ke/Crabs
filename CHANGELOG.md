@@ -8,6 +8,11 @@ format. This project follows semantic versioning.
 ### Fixed
 - Reject non-positive and non-finite Telegram notifier timeouts during configuration.
 
+### Changed
+- URL query and fragment value placeholders now percent-encode environment
+  values. Store raw values rather than pre-encoded ones: for example, use
+  `abc+def` rather than `abc%2Bdef`. Whole-URL placeholders remain unchanged.
+
 ### Added
 - `--init` creates a validated config step by step. Secrets are written only as
   `${VAR}` references.
@@ -68,8 +73,9 @@ format. This project follows semantic versioning.
   by their exact names, and phone numbers and given, family, and full names are
   now included.
 - `http-json` booking links hide personal fields such as passport numbers, as
-  the partner adapters' links already did; as with those links, the query
-  string is re-encoded in the process.
+  the partner adapters' links already did.
+- Booking links in alerts and queued retries remove URL userinfo and recognized
+  credential parameters; links that require those credentials may no longer work.
 
 ## [1.1.0] - 2026-11-22
 

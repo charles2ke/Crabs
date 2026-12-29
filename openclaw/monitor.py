@@ -540,11 +540,6 @@ class Monitor:
         # Retain the established start-of-cycle dispatch order for non-waitlist
         # held alerts and retries. Waitlist pending items are reconciled by polls.
         successful_waitlist_labels: set[str] = set()
-        waitlist_pending_start = [
-            item
-            for item in list(self._pending())
-            if isinstance(item, dict) and item.get("event_type") == "waitlist"
-        ]
         self._flush_pending(now, alerts, excluded_event_types={"waitlist"})
         if bootstrapping:
             LOGGER.info("bootstrap run: recording current slots without slot alerts")
@@ -596,7 +591,7 @@ class Monitor:
                 if warning:
                     self._deliver_health(warning, alerts, snoozed)
                 self._handle_waitlist(
-                    watch, waitlist, now, alerts, silent=bootstrapping, snoozed=snoozed
+                    watch, waitlist, now, silent=bootstrapping, snoozed=snoozed
                 )
                 continue
 
@@ -665,19 +660,21 @@ class Monitor:
         for label, (watch, offered) in offers.items():
             if label not in failed_watch_labels:
                 history.record(self.state.meta, watch, offered, now, today)
-        reconcilable_waitlist_items = [
+        waitlist_pending = [
             item
-            for item in waitlist_pending_start
-            if str(item.get("watch")) in successful_waitlist_labels
+            for item in self._pending()
+            if isinstance(item, dict) and item.get("event_type") == "waitlist"
         ]
         known_watch_labels = {watch.label for watch in self.config.watches}
-        reconcilable_waitlist_ids = {id(item) for item in reconcilable_waitlist_items}
-        reconcilable_waitlist_ids.update(
+        reconcilable_waitlist_ids = {
             id(item)
-            for item in waitlist_pending_start
-            if item.get("retry_notifiers") is not None
-            and str(item.get("watch")) not in known_watch_labels
-        )
+            for item in waitlist_pending
+            if str(item.get("watch")) in successful_waitlist_labels
+            or (
+                item.get("retry_notifiers") is not None
+                and str(item.get("watch")) not in known_watch_labels
+            )
+        }
         self._flush_pending(
             now,
             alerts,
@@ -706,7 +703,6 @@ class Monitor:
         watch: Watch,
         status: WaitlistStatus,
         now: datetime,
-        delivered: list[Alert],
         *,
         silent: bool,
         snoozed: bool,
@@ -730,7 +726,6 @@ class Monitor:
                 event_type="waitlist",
             )
         )
-        self.state.save()
         if status.open and (unsent or previous.get("open") is not True):
             message = "the waitlist is open"
             if status.position is not None:
@@ -740,19 +735,22 @@ class Monitor:
             if before is not None and not unsent:
                 message += f" (was {before})"
         else:
+            self.state.save()
             LOGGER.info("no waitlist change for %s", watch.label)
             return
         if silent:
+            self.state.save()
             return
         page = redact_booking_url(watch.options.get("booking_url"))
         message += ". Open Claw does not join or confirm for you"
         message += f": {page}" if page else "."
-        self._deliver_or_hold(
-            Alert(
-                watch=watch, slots=(), created_at=now, event_type="waitlist", message=message
-            ),
-            delivered,
+        alert = Alert(
+            watch=watch, slots=(), created_at=now, event_type="waitlist", message=message
         )
+        self._pending().append(self._serialize_alert(alert))
+        # Persist the new status and its alert together before any notifier can
+        # observe the alert. A restart can then safely resume delivery.
+        self.state.save()
 
     def _with_notes(self, alert: Alert) -> Alert:
         """Add the checklist summary and calendar entry to a slot alert.

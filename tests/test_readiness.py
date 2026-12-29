@@ -642,6 +642,117 @@ class SnoozeTests(MonitorCase):
 
 
 class WaitlistTests(MonitorCase):
+    def test_waitlist_status_and_pending_alert_survive_interruption_and_restart(self):
+        with TemporaryDirectory() as folder:
+            state_file = Path(folder, "state.json")
+            config = make_config(
+                mode="waitlist",
+                options={"waitlist": {"open": True, "position": 4}},
+                top={"state_file": str(state_file)},
+            )
+            label = config.watches[0].label
+
+            class InterruptingCollector(Collector):
+                def send(inner_self, alert):
+                    persisted = json.loads(state_file.read_text(encoding="utf-8"))[
+                        "_openclaw"
+                    ]
+                    self.assertEqual(
+                        persisted["waitlist"][label], {"open": True, "position": 4}
+                    )
+                    self.assertEqual(len(persisted["pending_alerts"]), 1)
+                    raise RuntimeError("simulated process interruption")
+
+            with self.assertRaisesRegex(RuntimeError, "simulated process interruption"):
+                Monitor(
+                    config,
+                    notifiers=[InterruptingCollector()],
+                    clock=lambda: self.now,
+                ).run_once()
+
+            interrupted_state = json.loads(state_file.read_text(encoding="utf-8"))[
+                "_openclaw"
+            ]
+            self.assertEqual(len(interrupted_state["pending_alerts"]), 1)
+
+            restarted_collector = Collector()
+            restarted = Monitor(
+                config,
+                notifiers=[restarted_collector],
+                clock=lambda: self.now,
+            )
+            mark_dispatched = restarted._mark_dispatched
+
+            def verify_pending_during_dispatch(watch, now):
+                mark_dispatched(watch, now)
+                persisted = json.loads(state_file.read_text(encoding="utf-8"))[
+                    "_openclaw"
+                ]
+                self.assertEqual(len(persisted["pending_alerts"]), 1)
+                self.assertIn(label, persisted["alert_history"])
+
+            restarted._mark_dispatched = verify_pending_during_dispatch
+            self.assertEqual([a.event_type for a in restarted.run_once()], ["waitlist"])
+            self.assertEqual(len(restarted_collector.alerts), 1)
+            final_state = json.loads(state_file.read_text(encoding="utf-8"))[
+                "_openclaw"
+            ]
+            self.assertEqual(final_state["pending_alerts"], [])
+
+    def test_waitlist_retry_survives_restart_and_targets_only_failed_notifier(self):
+        with TemporaryDirectory() as folder:
+            state_file = Path(folder, "state.json")
+            config = make_config(
+                mode="waitlist",
+                options={"waitlist": {"open": True, "position": 4}},
+                top={
+                    "state_file": str(state_file),
+                    "throttle": {"minimum_gap_seconds": 3600},
+                },
+            )
+            first_good = Collector()
+
+            class FlakyCollector(Collector):
+                def send(self, alert):
+                    if self.fail:
+                        raise NotifierError("down")
+                    super().send(alert)
+
+            first_flaky = FlakyCollector()
+            first_flaky.fail = True
+            first = Monitor(
+                config,
+                notifiers=[first_good, first_flaky],
+                clock=lambda: self.now,
+            )
+            with self.assertLogs("openclaw", level="ERROR"):
+                self.assertEqual(
+                    [a.event_type for a in first.run_once()],
+                    ["waitlist"],
+                )
+            self.assertEqual(len(first_good.alerts), 1)
+            pending = json.loads(state_file.read_text(encoding="utf-8"))[
+                "_openclaw"
+            ]["pending_alerts"]
+            self.assertEqual(pending[0]["retry_notifiers"], ["collector:1"])
+
+            restarted_good = Collector()
+            restarted_flaky = FlakyCollector()
+            restarted = Monitor(
+                config,
+                notifiers=[restarted_good, restarted_flaky],
+                clock=lambda: self.now,
+            )
+            self.assertEqual([a.event_type for a in restarted.run_once()], ["waitlist"])
+            self.assertEqual(restarted_good.alerts, [])
+            self.assertEqual(len(restarted_flaky.alerts), 1)
+            self.assertEqual(
+                json.loads(state_file.read_text(encoding="utf-8"))["_openclaw"][
+                    "pending_alerts"
+                ],
+                [],
+            )
+
     def test_snoozed_watch_drops_preexisting_pending_waitlist_alert(self):
         config = make_config(mode="waitlist", options={"waitlist": {"open": True}})
         monitor = self.monitor(config)
