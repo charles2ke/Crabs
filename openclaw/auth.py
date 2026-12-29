@@ -23,16 +23,26 @@ _DELAY_SECONDS = re.compile(r"[0-9]+")
 
 DEFAULT_TOKEN_HEADER_FORMAT = "Bearer {token}"
 # Matched after normalize_query_key, so "apiKey", "api-key", and "api_key" are equal.
-_SENSITIVE_QUERY_KEYS = {"auth", "authorization", "cookie", "key", "pwd", "session", "sig"}
+_SENSITIVE_QUERY_KEYS = {
+    "auth", "authorization", "cookie", "key", "pwd", "session", "sig", "subscriptionkey",
+}
 _SENSITIVE_QUERY_SUFFIXES = (
+    "accesskey",
     "apikey",
+    "authkey",
+    "clientkey",
     "credential",
+    "encryptionkey",
     "passwd",
     "password",
+    "privatekey",
+    "secretkey",
+    "sessionkey",
     "secret",
     "sessid",
     "sessionid",
     "signature",
+    "signingkey",
     "token",
 )
 
@@ -44,7 +54,40 @@ def normalize_query_key(key: str) -> str:
 
 def is_sensitive_query_key(key: str) -> bool:
     normalized = normalize_query_key(key)
-    return normalized in _SENSITIVE_QUERY_KEYS or normalized.endswith(_SENSITIVE_QUERY_SUFFIXES)
+    return (
+        normalized in _SENSITIVE_QUERY_KEYS
+        or normalized.endswith(_SENSITIVE_QUERY_SUFFIXES)
+        or bool(re.search(r"[-_]key$", key, re.IGNORECASE))
+    )
+
+
+def split_query_fields(
+    query: str, sensitive_key: Callable[[str], bool]
+) -> list[tuple[str, str]]:
+    """Split query fields without treating every semicolon in a value as a separator."""
+    parts = re.split(r"([&;])", query)
+    fields = [("", parts[0])]
+    for separator, part in zip(parts[1::2], parts[2::2]):
+        current_key = urllib.parse.unquote_plus(fields[-1][1].partition("=")[0])
+        next_key = urllib.parse.unquote_plus(part.partition("=")[0])
+        if separator == "&" or (
+            "=" in part and (sensitive_key(current_key) or sensitive_key(next_key))
+        ):
+            fields.append((separator, part))
+        else:
+            previous_separator, previous = fields[-1]
+            fields[-1] = (previous_separator, previous + separator + part)
+    return fields
+
+
+def _redact_query(query: str) -> str:
+    redacted = []
+    for separator, field in split_query_fields(query, is_sensitive_query_key):
+        key, _, _ = field.partition("=")
+        if is_sensitive_query_key(urllib.parse.unquote_plus(key)):
+            field = key + "=%3Credacted%3E"
+        redacted.append(separator + field)
+    return "".join(redacted)
 
 
 def redact_url(url: str) -> str:
@@ -59,17 +102,21 @@ def redact_url(url: str) -> str:
         host = netloc.rsplit("@", 1)[1]
         netloc = f"<redacted>@{host}"
 
-    query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    if query:
-        redacted = [
-            (key, "<redacted>" if is_sensitive_query_key(key) else value)
-            for key, value in query
-        ]
-        query_text = urllib.parse.urlencode(redacted, doseq=True)
-    else:
-        query_text = parsed.query
+    query_text = _redact_query(parsed.query)
+    fragment = parsed.fragment
+    if "?" in fragment:
+        route, fragment_query = fragment.split("?", 1)
+        if route.startswith(("/", "!")):
+            route = _redact_query("route=" + route).removeprefix("route=")
+        elif "=" in route:
+            route = _redact_query(route)
+        fragment = route + "?" + _redact_query(fragment_query)
+    elif fragment.startswith(("/", "!")):
+        fragment = _redact_query("route=" + fragment).removeprefix("route=")
+    elif "=" in fragment:
+        fragment = _redact_query(fragment)
     return urllib.parse.urlunsplit(
-        (parsed.scheme, netloc, parsed.path, query_text, parsed.fragment)
+        (parsed.scheme, netloc, parsed.path, query_text, fragment)
     )
 
 

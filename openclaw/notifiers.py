@@ -372,7 +372,10 @@ class TelegramNotifier(Notifier):
         for slot in alert.slots:
             line = self._format_slot(slot)
             header = self._format_header(
-                alert, len(current_lines) + 1, continuation=bool(chunks)
+                alert,
+                len(current_lines) + 1,
+                continuation=bool(chunks),
+                include_message=False,
             )
             candidate = "\n".join([header, *current_lines, line])
             if len(candidate) <= self.message_limit:
@@ -385,21 +388,32 @@ class TelegramNotifier(Notifier):
 
             chunks.append(current_lines)
             current_lines = [line]
-            header = self._format_header(alert, 1, continuation=True)
+            header = self._format_header(alert, 1, continuation=True, include_message=False)
             if len("\n".join([header, line])) > self.message_limit:
                 raise NotifierError(
                     "continuation slot line exceeds the Telegram message length limit"
                 )
         chunks.append(current_lines)
-        return [
+        messages = [
             "\n".join(
                 [
-                    self._format_header(alert, len(chunk), continuation=index > 0),
+                    self._format_header(
+                        alert, len(chunk), continuation=index > 0, include_message=False
+                    ),
                     *chunk,
                 ]
             )
             for index, chunk in enumerate(chunks)
         ]
+        if alert.message:
+            notes = html.escape(alert.message)
+            header = self._format_header(alert, len(chunks[0]), include_message=False)
+            inline = "\n".join([header, notes, *chunks[0]])
+            if len(inline) <= self.message_limit:
+                messages[0] = inline
+            else:
+                messages.extend(self._split_escaped_text(alert.message, self.message_limit))
+        return messages
 
     @staticmethod
     def _format_header(

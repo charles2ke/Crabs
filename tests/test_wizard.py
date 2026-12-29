@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from openclaw.cli import EXIT_CONFIG_ERROR, EXIT_NO_SLOTS, main
 from openclaw.config import ConfigError, missing_env_vars
-from openclaw.wizard import NOTIFIERS, PROVIDERS, run_wizard
+from openclaw.wizard import NOTIFIERS, PROVIDERS, _provider_options, run_wizard
 
 NOTIFIER_QUESTIONS = {
     "SMTP server": "smtp.example.org",
@@ -35,6 +35,21 @@ class Answers:
                     return answer.pop(0)
                 return answer
         return "CODE" if question.endswith("code: ") else ""
+
+
+class PortalBaseUrlTests(unittest.TestCase):
+    def test_portal_base_url_reprompts_on_query_parameters(self):
+        said = []
+        answers = Answers({
+            "Portal base URL": [
+                "https://portal.invalid/base?region=ie",
+                "https://portal.invalid/base?api_key=${API_KEY}",
+                "https://portal.invalid/base",
+            ],
+        })
+        options = _provider_options(answers, said.append, "vfs-global")
+        self.assertEqual(options["base_url"], "https://portal.invalid/base")
+        self.assertEqual(sum("cannot contain query" in line for line in said), 2)
 
 
 class WizardTests(unittest.TestCase):

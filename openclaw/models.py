@@ -9,15 +9,43 @@ from datetime import date, datetime, time
 from typing import Any, Mapping
 
 _SLOT_TIME_PATTERN = re.compile(r"\s*(\d{1,2})[:.](\d{2})(?![\d])(?::\d{2})?\s*([ap]m)?", re.I)
+_SLOT_TIME_RANGE_PATTERN = re.compile(
+    r"\s*(\d{1,2})[:.](\d{2})(?::\d{2})?\s*([ap]m)?\s*[-–]\s*"
+    r"(\d{1,2})[:.](\d{2})(?::\d{2})?\s*([ap]m)?\s*",
+    re.I,
+)
 
 
 def parse_slot_time(raw: str | None) -> time | None:
     """Return the start time in a portal's free-form slot time, if it has one."""
-    match = _SLOT_TIME_PATTERN.match(str(raw or ""))
+    text = str(raw or "")
+    range_match = _SLOT_TIME_RANGE_PATTERN.fullmatch(text)
+    if range_match:
+        hour, minute = int(range_match.group(1)), int(range_match.group(2))
+        meridiem = (range_match.group(3) or "").lower()
+        end_hour = int(range_match.group(4))
+        end_meridiem = (range_match.group(6) or "").lower()
+        if not meridiem and end_meridiem:
+            if not (1 <= hour <= 12 and 1 <= end_hour <= 12):
+                return None
+            start_clock = hour % 12
+            end_clock = end_hour % 12
+            meridiem = end_meridiem
+            if start_clock > end_clock:
+                meridiem = "am" if end_meridiem == "pm" else "pm"
+        return _make_slot_time(hour, minute, meridiem)
+    if re.match(r"\s*\d{1,2}[:.]\d{2}\s*(?:[ap]m\s*)?[-–]\s*\d", text, re.I):
+        return None
+
+    match = _SLOT_TIME_PATTERN.match(text)
     if not match:
         return None
     hour, minute = int(match.group(1)), int(match.group(2))
     meridiem = (match.group(3) or "").lower()
+    return _make_slot_time(hour, minute, meridiem)
+
+
+def _make_slot_time(hour: int, minute: int, meridiem: str) -> time | None:
     if meridiem:
         if not 1 <= hour <= 12:
             return None

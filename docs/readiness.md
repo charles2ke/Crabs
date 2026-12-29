@@ -71,8 +71,29 @@ the official page for that destination.
 ```
 
 A watch with `travellers` only alerts for slots with room for the whole group.
-Checklist items are repeated per person (`ada:passport`), except items marked
-`shared`, such as accommodation.
+Checklist items are repeated per person, except items marked `shared`, such as
+accommodation. `--checklist` shows their IDs, for example
+`person:416461:passport` for Ada's passport. IDs encode the exact name and do
+not change when the group is reordered. Renaming a person creates new IDs.
+
+### Previous traveller checklist records
+
+Older versions used IDs such as `ada:passport` or `traveller-2:passport`.
+Those records remain in the state file but are **not automatically applied**:
+old IDs did not record the person's identity and can be ambiguous, especially
+after a reorder or rename. Verify the old group and its ordering before
+transferring any records. Shared and non-group checklist IDs are unchanged.
+Where a legacy record exists for a personal item, that item is shown as not
+ready for each person without a new record, even if its config says `done`.
+
+To transfer verified records, stop all Open Claw processes, back up the state
+file, then run `--checklist` to see the new IDs. In the state file's
+`_openclaw.checklist` object, find the watch label and copy each verified old
+item's entire record to its new ID, without overwriting an existing new
+record. Leave uncertain records untouched and use `--tick` to record the
+correct status instead. Review the result with `--checklist` before restarting
+the monitor. Old records can be kept for reference; they are not read for the
+new IDs.
 
 The portal must report seats. `http-json` without `seats_key` counts every slot
 as one seat, so a group watch would never alert.
@@ -113,6 +134,8 @@ python -m openclaw --history-html history.html
 
 Set `"history": true` at the top level of the config to enable recording.
 Turning it off stops recording but does not erase previously saved history.
+When recording is off, both commands explain that `"history": true` at the top
+level is required to record new openings.
 Open Claw then records when slots appear, before your filters are applied. The first
 poll is only a baseline. After five openings, `--history` also shows the
 weekdays and hours they appeared most often. This describes the past and

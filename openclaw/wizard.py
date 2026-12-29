@@ -181,7 +181,7 @@ def _provider_options(ask: Ask, say: Say, provider: str) -> dict[str, Any]:
         if time_key:
             options["time_key"] = time_key
     else:
-        options["base_url"] = _text(ask, say, "Portal base URL", "https://example.invalid", _url)
+        options["base_url"] = _text(ask, say, "Portal base URL", "https://example.invalid", _base_url)
         options["availability_path"] = _text(ask, say, "Availability path", "/availability", _path)
         for key in PORTAL_CODES[provider]:
             options[key] = _text(ask, say, key.replace("_", " ").capitalize())
@@ -337,6 +337,13 @@ def _path(answer: str) -> str:
 
 def _optional_url(answer: str) -> str:
     return _url(answer) if answer else ""
+
+
+def _base_url(answer: str) -> str:
+    answer = _url(answer)
+    if urllib.parse.urlsplit(answer).query:
+        raise ValueError("Portal base URLs cannot contain query parameters.")
+    return answer
 
 
 def _url(answer: str) -> str:

@@ -79,7 +79,7 @@ def parse_checklist(raw: Any, travellers: Sequence[str] = ()) -> tuple[Checklist
     """Build the items for one watch; raises :class:`ValueError` when invalid.
 
     With ``travellers``, every item that is not ``shared`` is repeated once per
-    person.
+    person. The separate, reversible name encoding cannot overlap legacy ids.
     """
     if raw is None or raw is False:
         return ()
@@ -99,10 +99,10 @@ def parse_checklist(raw: Any, travellers: Sequence[str] = ()) -> tuple[Checklist
         if shared or not travellers:
             items.append(item)
             continue
-        for number, person in enumerate(travellers, start=1):
+        for person in travellers:
             items.append(
                 ChecklistItem(
-                    id=f"{slugify(person) or f'traveller-{number}'}:{item.id}",
+                    id=f"person:{person.encode('utf-8', 'surrogatepass').hex()}:{item.id}",
                     title=f"{item.title} ({person})",
                     note=item.note,
                     url=item.url,
@@ -178,6 +178,17 @@ def item_state(item: ChecklistItem, records: Mapping[str, Any]) -> tuple[bool, d
     """Return ``(done, expires)``; saved state overrides the config."""
     record = records.get(item.id)
     if not isinstance(record, Mapping):
+        if item.id.startswith("person:") and item.id.count(":") == 2:
+            item_id = item.id.rsplit(":", 1)[1]
+            # An old record could belong to anyone; do not assume config's done=True.
+            if any(
+                isinstance(key, str)
+                and key.count(":") == 1
+                and key.endswith(f":{item_id}")
+                and isinstance(value, Mapping)
+                for key, value in records.items()
+            ):
+                return False, item.expires
         return item.done, item.expires
     expires = item.expires
     if record.get("expires"):

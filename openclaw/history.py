@@ -109,11 +109,12 @@ def _entry(meta: Mapping[str, Any], label: str) -> Mapping[str, Any]:
 def openings(meta: Mapping[str, Any], watch: Watch) -> list[Opening]:
     """Return the recorded openings of ``watch``, newest first."""
     zone = _zone(watch)
-    batches: dict[datetime, list[tuple[date, str | None, int]]] = {}
+    batches: dict[datetime, tuple[datetime, list[tuple[date, str | None, int]]]] = {}
     more: Counter[datetime] = Counter()
     for item in _events(_entry(meta, watch.label)):
         try:
-            seen = datetime.fromisoformat(str(item["seen"])).astimezone(zone)
+            instant = datetime.fromisoformat(str(item["seen"])).astimezone(timezone.utc)
+            seen = instant.astimezone(zone)
             raw_time = item.get("time")
             slot = (
                 date.fromisoformat(str(item["date"])),
@@ -123,15 +124,17 @@ def openings(meta: Mapping[str, Any], watch: Watch) -> list[Opening]:
             extra = int(item.get("more", 0))
         except (KeyError, TypeError, ValueError):
             continue
-        batches.setdefault(seen, []).append(slot)
-        more[seen] += extra
+        batches.setdefault(instant, (seen, []))[1].append(slot)
+        more[instant] += extra
     return [
         Opening(
             seen,
             tuple(sorted(slots, key=lambda slot: (slot[0], *_slot_time_key(slot[1])))),
-            more[seen],
+            more[instant],
         )
-        for seen, slots in sorted(batches.items(), key=lambda pair: pair[0], reverse=True)
+        for instant, (seen, slots) in sorted(
+            batches.items(), key=lambda pair: pair[0], reverse=True
+        )
     ]
 
 

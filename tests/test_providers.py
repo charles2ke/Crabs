@@ -22,6 +22,7 @@ from openclaw.providers import (
 from openclaw.providers._portal_common import (
     ensure_no_sign_in_wall,
     ensure_not_html,
+    parse_waitlist,
     redact_booking_url,
 )
 from openclaw.providers.base import AuthenticationError, ChallengeError
@@ -509,6 +510,13 @@ class PartnerBookingUrlTests(unittest.TestCase):
             "&PHONE=%3Credacted%3E&centreName=Dublin&username=ann",
         )
 
+    def test_booking_redaction_removes_camel_case_credential_keys(self):
+        url = redact_booking_url(
+            "https://book.invalid/?clientKey=client-secret&accessKey=access-secret"
+            "&privateKey=private-secret&secretKey=secret-secret&centreKey=DUB"
+        )
+        self.assertEqual(url, "https://book.invalid/?centreKey=DUB")
+
     def test_redacts_credentials_across_semicolon_query_and_removes_fragment_and_userinfo(self):
         url = redact_booking_url(
             "https:" + "//ann:secret@" + "book.invalid/visit"
@@ -521,8 +529,72 @@ class PartnerBookingUrlTests(unittest.TestCase):
             "lang=en&email=%3Credacted%3E",
         )
 
+    def test_booking_routes_and_non_sensitive_query_values_are_preserved(self):
+        url = (
+            "https://book.invalid/visit?centreKey=DUB&filter=a;b;token&encoded=a%3Bb"
+            "#/book/choose?centreKey=PAR&filter=x;y"
+        )
+        self.assertEqual(redact_booking_url(url), url)
+
+    def test_booking_hash_query_is_redacted_without_losing_route(self):
+        url = redact_booking_url(
+            "https:" + "//user:pass@" + "book.invalid/visit?filter=a;b;subscriptionKey=secret"
+            "&email=ann@example.invalid#/book?centreKey=DUB;token=hidden"
+            "&firstName=Ann&filter=x;y"
+        )
+        self.assertEqual(
+            url,
+            "https://book.invalid/visit?filter=a;b&email=%3Credacted%3E"
+            "#/book?centreKey=DUB&firstName=%3Credacted%3E&filter=x;y",
+        )
+
+    def test_hash_route_with_equals_and_semicolon_credentials(self):
+        self.assertEqual(
+            redact_booking_url("https://book.invalid/#/token=page;token=secret"),
+            "https://book.invalid/#/token=page",
+        )
+        self.assertEqual(
+            redact_booking_url("https://book.invalid/#/book;token=secret?centreKey=DUB"),
+            "https://book.invalid/#/book?centreKey=DUB",
+        )
+
+    def test_semicolon_fields_after_secrets_and_pii_are_preserved(self):
+        self.assertEqual(
+            redact_booking_url(
+                "https://book.invalid/?token=secret;centreKey=DUB"
+                "#/book?email=ann@example.invalid;centreKey=PAR"
+            ),
+            "https://book.invalid/?centreKey=DUB"
+            "#/book?email=%3Credacted%3E;centreKey=PAR",
+        )
+
 
 class AdapterHttpStatusTests(unittest.TestCase):
+    def test_waitlist_positions_must_be_whole_finite_non_boolean_values(self):
+        settings = {"open_key": "open", "position_key": "position"}
+
+        class OverflowingPosition:
+            def __int__(self):
+                raise OverflowError("position is out of range")
+
+        class BrokenPosition:
+            def __int__(self):
+                raise RuntimeError("unexpected conversion bug")
+
+        for value in (True, 1.5, float("inf"), float("-inf"), float("nan"), OverflowingPosition()):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                ProviderError, "waitlist position"
+            ):
+                parse_waitlist({"open": True, "position": value}, settings)
+
+        with self.assertRaisesRegex(RuntimeError, "unexpected conversion bug"):
+            parse_waitlist({"open": True, "position": BrokenPosition()}, settings)
+
+        self.assertEqual(
+            parse_waitlist({"open": True, "position": "12"}, settings).position,
+            12,
+        )
+
     def test_portal_adapters_reject_waitlist_before_any_request(self):
         for provider in (
             VfsGlobalProvider(), TlscontactProvider(),

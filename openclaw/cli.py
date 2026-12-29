@@ -385,7 +385,8 @@ def _run_state_command(args: argparse.Namespace, config: Config) -> None:
     read_only = args.checklist or args.history or args.history_html is not None
     if (args.history or args.history_html is not None) and config.state_file is None:
         raise ConfigError("history commands need a state file: set 'state_file' or pass --state")
-    watches = state_commands.select_watches(config, args.watch or ("all" if read_only else None))
+    wanted = args.watch if args.watch is not None else ("all" if read_only else None)
+    watches = state_commands.select_watches(config, wanted)
     if args.checklist:
         state_commands.print_checklists(config, watches)
     elif args.history:

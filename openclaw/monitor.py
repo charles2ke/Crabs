@@ -271,12 +271,23 @@ def snooze_watch(store: SeenStore, label: str, until: datetime | None) -> None:
     _rearm_health_warning(store, label)
 
 
-def _drop_pending(store: SeenStore, label: str) -> list[dict[str, Any]]:
-    """Remove and return the queued alerts of watch ``label``."""
+def _drop_pending(
+    store: SeenStore,
+    label: str,
+    *,
+    event_type: str | None = None,
+) -> list[dict[str, Any]]:
+    """Remove and return queued alerts of watch ``label`` matching the filters."""
     pending = store.meta.get("pending_alerts")
     if not isinstance(pending, list):
         return []
-    dropped = [item for item in pending if isinstance(item, dict) and item.get("watch") == label]
+    dropped = [
+        item
+        for item in pending
+        if isinstance(item, dict)
+        and item.get("watch") == label
+        and (event_type is None or item.get("event_type", "new") == event_type)
+    ]
     store.meta["pending_alerts"] = [item for item in pending if item not in dropped]
     return dropped
 
@@ -399,11 +410,16 @@ class Monitor:
         )
 
     def rank(self, slot: Slot) -> tuple[Any, ...]:
-        """Return the sort key of ``slot``: each preference in turn, then its date."""
+        """Return the sort key of ``slot``, applying configured preferences in order."""
         clock = parse_slot_time(slot.slot_time)
         distance = slot.watch.distance_km
+        time_key = (
+            (0, clock.hour, clock.minute)
+            if clock is not None
+            else (1, 23, 59)
+        )
         scores: dict[str, Any] = {
-            "earliest": slot.slot_date,
+            "earliest": (slot.slot_date, time_key),
             # A slot without a readable time ranks with the non-preferred half.
             "morning": clock is None or clock.hour >= 12,
             "afternoon": clock is None or clock.hour < 12,
@@ -413,11 +429,6 @@ class Monitor:
         preferred = tuple(scores[name] for name in self.config.prefer)
         if "earliest" not in self.config.prefer:
             return (*preferred, slot.slot_date, slot.slot_time or "")
-        time_key = (
-            (0, clock.hour, clock.minute)
-            if clock is not None
-            else (1, 23, 59)
-        )
         return (*preferred, slot.slot_date, time_key)
 
     def backoff_until(self, watch: Watch, now: datetime) -> datetime | None:
@@ -712,13 +723,19 @@ class Monitor:
         records[watch.label] = {"open": status.open, "position": status.position}
         before = previous.get("position")
         # Queued news is out of date once anything changes; replace it.
-        unsent = previous != records[watch.label] and bool(_drop_pending(self.state, watch.label))
+        unsent = previous != records[watch.label] and bool(
+            _drop_pending(
+                self.state,
+                watch.label,
+                event_type="waitlist",
+            )
+        )
         self.state.save()
         if status.open and (unsent or previous.get("open") is not True):
             message = "the waitlist is open"
             if status.position is not None:
                 message += f" (position {status.position})"
-        elif status.position is not None and (unsent or status.position != before):
+        elif status.position is not None and status.position != before:
             message = f"position is now {status.position}"
             if before is not None and not unsent:
                 message += f" (was {before})"
@@ -757,7 +774,9 @@ class Monitor:
         if summary:
             notes.append(summary)
         if watch.info_url:
-            notes.append(f"Official guidance: {watch.info_url}")
+            info_url = redact_booking_url(watch.info_url)
+            if info_url:
+                notes.append(f"Official guidance: {info_url}")
         calendar = None
         minutes = self.config.calendar_minutes
         if minutes is not None:

@@ -23,6 +23,10 @@ from .monitor import SeenStore, resume_watch, snooze_watch
 MAX_LISTED_OPENINGS = 20
 MAX_SNOOZE_DAYS = 3650
 _DURATION_PATTERN = re.compile(r"(\d{1,5})([dh])", re.I)
+_HISTORY_DISABLED_NOTICE = (
+    'History recording is disabled; set "history": true at the top level of the config '
+    "to record openings."
+)
 
 
 def select_watches(config: Config, wanted: str | None) -> list[Watch]:
@@ -38,6 +42,8 @@ def select_watches(config: Config, wanted: str | None) -> list[Watch]:
             return watches
         raise ConfigError(f"choose a watch with --watch: {_labels(watches)}")
     text = wanted.strip().casefold()
+    if not text:
+        raise ConfigError("--watch must not be empty")
     if text == "all":
         return watches
     tests: tuple[Callable[[Watch], bool], ...] = (
@@ -230,6 +236,8 @@ def print_history(config: Config, watches: Iterable[Watch]) -> None:
         if len(found) > MAX_LISTED_OPENINGS:
             print(f"  ... and {len(found) - MAX_LISTED_OPENINGS} older opening(s)")
     print(history.DISCLAIMER)
+    if not config.history_enabled:
+        print(_HISTORY_DISABLED_NOTICE)
 
 
 def write_history_page(config: Config, watches: Iterable[Watch], path: Path) -> None:
@@ -237,6 +245,12 @@ def write_history_page(config: Config, watches: Iterable[Watch], path: Path) -> 
     store = SeenStore(config.state_file)
     slot_watches = [watch for watch in _unique(watches) if watch.mode != "waitlist"]
     page = history.render_html(store.meta, slot_watches, datetime.now(timezone.utc))
+    if not config.history_enabled:
+        page = page.replace(
+            "<h1>Visa slot availability history</h1>",
+            f"<h1>Visa slot availability history</h1>\n<p>{_HISTORY_DISABLED_NOTICE}</p>",
+            1,
+        )
     temporary: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -139,7 +139,43 @@ class ChecklistTests(MonitorCase):
         items = readiness.parse_checklist(
             ["Photos", {"title": "Hotel", "shared": True}], ("Ada", "王")
         )
-        self.assertEqual([item.id for item in items], ["ada:photos", "traveller-2:photos", "hotel"])
+        self.assertEqual(
+            [item.id for item in items], ["person:416461:photos", "person:e78e8b:photos", "hotel"]
+        )
+
+    def test_traveller_ids_are_unique_and_stable_across_group_changes(self):
+        people = ("Ada", "ada", "A da", "A-da", "王", "李", "traveller-5", "a" * 41, "a" * 42)
+
+        def ids(members):
+            return {
+                item.title: item.id
+                for item in readiness.parse_checklist(["Photos"], members)
+            }
+
+        original = ids(people)
+        self.assertEqual(len(set(original.values())), len(people))
+        self.assertEqual(original, ids(tuple(reversed(people))))
+        extended = ids(("New", *people))
+        self.assertEqual(original, {key: extended[key] for key in original})
+
+    def test_records_follow_the_traveller_after_reordering(self):
+        first = readiness.parse_checklist(["Photos"], ("王", "李"))
+        records = {first[0].id: {"done": True, "expires": "2035-01-01"}}
+        reordered = readiness.parse_checklist(["Photos"], ("李", "王"))
+        self.assertEqual(readiness.item_state(reordered[0], records), (False, None))
+        self.assertEqual(readiness.item_state(reordered[1], records), (True, date(2035, 1, 1)))
+
+    def test_legacy_traveller_records_are_not_assigned_implicitly(self):
+        item = readiness.parse_checklist([{"title": "Photos", "done": True}], ("王",))[0]
+        old_record = {"done": True, "expires": "2035-01-01"}
+        records = {"traveller-1:photos": old_record}
+        self.assertEqual(readiness.item_state(item, {}), (True, None))
+        self.assertEqual(readiness.item_state(item, records), (False, None))
+        records[item.id] = dict(old_record)
+        self.assertEqual(readiness.item_state(item, records), (True, date(2035, 1, 1)))
+        self.assertEqual(records["traveller-1:photos"], old_record)
+        records[item.id]["done"] = False
+        self.assertEqual(readiness.item_state(item, records), (False, date(2035, 1, 1)))
 
     def test_alert_summarises_readiness_for_the_first_slot(self):
         config = make_config(
@@ -184,6 +220,17 @@ class RankingTests(MonitorCase):
             with self.subTest(raw=raw):
                 self.assertIsNone(parse_slot_time(raw))
 
+    def test_slot_time_ranges_apply_end_meridiem_to_start(self):
+        for raw, expected in (
+            ("1:00-3:00 PM", 13),
+            ("11:00-1:00 PM", 11),
+            ("9:00 AM-11:00 AM", 9),
+            ("9:00 AM-11:00", 9),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_slot_time(raw).hour, expected)
+        self.assertIsNone(parse_slot_time("9:00 - 3 PM"))
+
     def test_earliest_preference_uses_clock_time_on_the_same_day(self):
         slots = [
             slot(SOON, "10:00", 1),
@@ -194,6 +241,21 @@ class RankingTests(MonitorCase):
         self.assertEqual(
             [item.slot_time for item in self.collector.alerts[-1].slots],
             ["9:00", "10:00"],
+        )
+
+    def test_secondary_preference_does_not_override_earliest_clock_time(self):
+        slots = [
+            slot(SOON, "10:00", 4),
+            slot(SOON, "9:00", 1),
+            slot(SOON, "11:00", 7),
+        ]
+        monitor = self.monitor(
+            make_config(slots, top={"prefer": ["earliest", "most_seats"]})
+        )
+        monitor.run_once()
+        self.assertEqual(
+            [item.slot_time for item in self.collector.alerts[-1].slots],
+            ["9:00", "10:00", "11:00"],
         )
 
 
@@ -317,6 +379,31 @@ class HistoryTests(MonitorCase):
         found = [history.Opening(NOW + timedelta(days=7 * n), ()) for n in range(5)]
         self.assertIn("not enough data", history.when_to_check(found[:4], watch))
         self.assertIn("Monday (5), at 09:00-09:59 (5) UTC", history.when_to_check(found, watch))
+
+    def test_openings_group_and_sort_by_instant_across_dst_fold(self):
+        watch = Watch("IE", "FR", "Dublin", timezone="America/New_York")
+        day = date(2026, 11, 1)
+        meta = {
+            "history": {
+                watch.label: {
+                    "events": [
+                        {"seen": "2026-11-01T05:30:00+00:00", "date": day.isoformat()},
+                        {"seen": "2026-11-01T06:30:00+00:00", "date": day.isoformat()},
+                        {"seen": "2026-11-01T01:30:00-04:00", "date": day.isoformat()},
+                    ]
+                }
+            }
+        }
+
+        found = history.openings(meta, watch)
+
+        self.assertEqual(len(found), 2)
+        self.assertEqual([opening.seen.fold for opening in found], [1, 0])
+        self.assertEqual(
+            [opening.seen.astimezone(timezone.utc).isoformat() for opening in found],
+            ["2026-11-01T06:30:00+00:00", "2026-11-01T05:30:00+00:00"],
+        )
+        self.assertEqual([opening.total for opening in found], [1, 2])
 
     def test_new_openings_sort_slot_times_chronologically_before_the_cap(self):
         watch = Watch("IE", "FR", "Dublin")
@@ -555,6 +642,86 @@ class WaitlistTests(MonitorCase):
         monitor.run_once()
         self.assertEqual(self.events(), [])
         self.assertEqual(monitor.state.meta["pending_alerts"], [])
+
+    def test_closing_held_opening_does_not_repeat_unchanged_position(self):
+        quiet = {"quiet_hours": {"start": "22:00", "end": "07:00", "timezone": "UTC"}}
+        monitor = self.monitor(make_config())
+        self.now = NOW.replace(hour=23)
+        monitor.config = make_config(
+            mode="waitlist",
+            options={"waitlist": {"open": False, "position": 8}},
+            top=quiet,
+        )
+        monitor.run_once()
+        monitor.config = make_config(
+            mode="waitlist",
+            options={"waitlist": {"open": True, "position": 8}},
+            top=quiet,
+        )
+        monitor.run_once()
+        self.assertEqual(len(monitor.state.meta["pending_alerts"]), 1)
+
+        self.now = NOW.replace(hour=8)
+        monitor.config = make_config(
+            mode="waitlist",
+            options={"waitlist": {"open": False, "position": 8}},
+            top=quiet,
+        )
+        monitor.run_once()
+        self.assertEqual(self.events(), [])
+
+    def test_waitlist_reconciliation_drops_waitlist_retries_not_health_retries(self):
+        quiet = {"quiet_hours": {"start": "22:00", "end": "07:00", "timezone": "UTC"}}
+        monitor = self.monitor(
+            make_config(
+                mode="waitlist",
+                options={"waitlist": {"open": False, "position": 8}},
+                top=quiet,
+            )
+        )
+        self.now = NOW.replace(hour=23)
+        label = monitor.config.watches[0].label
+        monitor.state.meta["waitlist"] = {label: {"open": True, "position": 8}}
+        monitor.state.meta["pending_alerts"] = [
+            {
+                "watch": label,
+                "event_type": "waitlist",
+                "created_at": NOW.isoformat(),
+                "message": "the waitlist is open (position 8)",
+                "slots": [],
+            },
+            {
+                "watch": label,
+                "event_type": "health",
+                "created_at": NOW.isoformat(),
+                "message": "provider is stale",
+                "slots": [],
+            },
+            {
+                "watch": label,
+                "event_type": "waitlist",
+                "retry_notifiers": ["0:collector"],
+                "created_at": NOW.isoformat(),
+                "message": "the waitlist is open (position 7)",
+                "slots": [],
+            },
+            {
+                "watch": label,
+                "event_type": "health",
+                "retry_notifiers": ["0:collector"],
+                "created_at": NOW.isoformat(),
+                "message": "provider is stale",
+                "slots": [],
+            },
+        ]
+
+        monitor.run_once()
+
+        pending = monitor.state.meta["pending_alerts"]
+        self.assertEqual([item["event_type"] for item in pending], ["health", "health"])
+        self.assertNotIn("retry_notifiers", pending[0])
+        self.assertEqual(pending[1]["retry_notifiers"], ["0:collector"])
+        self.assertEqual(self.events(), [])
 
     def test_pending_waitlist_alert_is_not_flushed_after_failed_poll(self):
         monitor = self.monitor(make_config())
@@ -833,6 +1000,13 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Visa slot availability history", page.read_text(encoding="utf-8"))
         self.assertEqual([item.name for item in page.parent.iterdir()], ["index.html"])
 
+    def test_history_commands_explain_when_recording_is_disabled(self):
+        notice = 'set "history": true at the top level of the config'
+        self.assertIn(notice, self.run_cli("--history")[1])
+        page = self.dir / "history.html"
+        self.assertEqual(self.run_cli("--history-html", str(page))[0], EXIT_NO_SLOTS)
+        self.assertIn(notice, page.read_text(encoding="utf-8"))
+
     def test_concurrent_history_exports_use_separate_temporary_files(self):
         config = parse_config(json.loads(self.config.read_text(encoding="utf-8")))
         page = self.dir / "site" / "index.html"
@@ -892,6 +1066,18 @@ class CommandTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.run_cli(*args)[0], EXIT_CONFIG_ERROR)
         self.assertFalse(self.state.exists())
+
+    def test_explicitly_empty_watch_is_not_treated_as_omitted(self):
+        code, output = self.run_cli("--watch", "", "--history")
+        self.assertEqual(code, EXIT_CONFIG_ERROR)
+        self.assertIn("--watch must not be empty", output)
+
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["watches"] = data["watches"][:1]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        code, output = self.run_cli("--watch", "", "--ack")
+        self.assertEqual(code, EXIT_CONFIG_ERROR)
+        self.assertIn("--watch must not be empty", output)
 
     def test_edits_need_a_state_file_and_its_lock(self):
         with FileLock(self.state.with_name("state.json.lock")):
