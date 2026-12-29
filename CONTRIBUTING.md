@@ -27,6 +27,16 @@ Tests must be fully offline. Never add live credentials, portal traffic, booking
 automation, seat holds, CAPTCHA/WAF/rate-limit bypasses, or undocumented
 authentication workarounds.
 
+## Name and repository listing
+
+Call the product **Open Claw** and the package `openclaw`; **Crabs** is only the
+repository name. The listing on GitHub can only be changed by the owner, under
+the gear icon next to "About". It should say:
+
+- Description: `Open Claw: watch Schengen visa appointment slots and get alerts when one opens. Never books.`
+- Topics: `schengen`, `visa`, `appointment`, `schengen-visa`, `visa-appointment`,
+  `notifications`, `monitoring`, `python`
+
 ## Demo website
 
 The GitHub Pages site is built from `site/` by `.github/scripts/build_site.py`.
@@ -103,7 +113,8 @@ add state fields, but must continue loading older list and flat-object formats.
 
 ## Providers
 
-Subclass `Provider`, return typed `Slot` values, and register the factory in the
+Follow the [adapter guide](docs/providers.md#adding-a-provider). Subclass
+`Provider`, return typed `Slot` values, and register the factory in the
 provider registry. Keep parsing pure where possible, validate configuration
 before requests, redact URLs, add offline fixtures for normal/empty/malformed and
 sign-in responses, and document authorization/terms constraints.

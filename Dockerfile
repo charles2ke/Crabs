@@ -11,5 +11,7 @@ USER openclaw
 WORKDIR /data
 VOLUME /data
 
+# Stop like Ctrl+C, so the watcher exits cleanly.
+STOPSIGNAL SIGINT
 ENTRYPOINT ["openclaw"]
 CMD ["--config", "/data/config.json"]

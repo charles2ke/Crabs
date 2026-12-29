@@ -84,6 +84,28 @@ must resolve to an `http(s)` URL. `timeout` defaults to 10 seconds. A failed
 ping is logged with only the scheme and host, and never changes the exit code.
 `--list-slots` and `--test-notifiers` do not ping.
 
+## Readiness settings
+
+All are optional and off by default. See [Application readiness](readiness.md)
+for how they behave.
+
+| Setting | Where | Value |
+| --- | --- | --- |
+| `prefer` | top level | List of `earliest`, `morning`, `afternoon`, `most_seats`, `closest`, most important first. Ranks the slots in an alert; without it they are in date order. |
+| `calendar` | top level | `true`, or `{"duration_minutes": 45}` (default 30) |
+| `timezone` | top level or watch | IANA timezone of the centre, for calendar entries and history |
+| `traveller_groups` | top level | Group names, each with a list of travellers |
+| `travellers` | watch | Name of a traveller group; raises `min_seats` to the group's size |
+| `checklist` | watch | `true`, or a list of items |
+| `info_url` | watch | Official page to link in alerts |
+| `distance_km` | watch | Your distance to the centre, for `closest` |
+| `mode` | watch | `slots` (default) or [`waitlist`](providers.md#waitlists) |
+
+`closest` compares watches, so it only affects the best match that
+`--list-slots` prints.
+
+## Secrets
+
 Any `${VAR}` string is expanded from the environment. Password-like auth fields,
 Telegram bot tokens, Slack and Discord webhook URLs, SMTP passwords, ntfy and
 Pushover tokens, and the heartbeat URL must use a whole-value placeholder.
@@ -92,7 +114,10 @@ Pushover tokens, and the heartbeat URL must use a whole-value placeholder.
 
 ```text
 openclaw [--config CONFIG] [--once | --cycles N | --list-watches |
-  --validate-config | --dry-run | --stats | --test-notifiers | --list-slots]
+  --validate-config | --dry-run | --stats | --test-notifiers | --list-slots |
+  --init | --checklist | --tick ITEM... | --untick ITEM... | --ack |
+  --snooze UNTIL | --resume | --history | --history-html PATH]
+  [--watch TEXT] [--expires YYYY-MM-DD]
   [--state PATH] [--bootstrap] [--lock-timeout SECONDS]
   [--log-format text|json] [--verbose]
 ```
@@ -119,6 +144,18 @@ openclaw [--config CONFIG] [--once | --cycles N | --list-watches |
   alerts, reads the state file only to skip paused watches, never writes it, and
   does not ping the heartbeat. Exits `0`, or `3` if any watch failed or is
   paused.
+- `--init`: ask a few questions and write a validated config to `--config`, or
+  `config.json`. Writes nothing if interrupted.
+- `--checklist`, `--tick`, `--untick`: print or update document checklists.
+  `--expires` records an expiry date with `--tick`.
+- `--ack`, `--snooze`, `--resume`: silence a watch until `--resume`, or until a
+  date (00:00 UTC) or for a period such as `7d` or `12h`; or end that.
+- `--history`, `--history-html`: print when slots appeared, or write a static
+  page, without polling.
+- `--watch`: choose the watch for these commands: `all`, a full label, a
+  destination, a traveller group, or part of a label. An unknown or ambiguous
+  name exits `2`. It can be omitted with one watch; `--checklist` and
+  `--history` default to all.
 - `--state`: override `state_file`.
 - `--bootstrap`: on a cold state file, record current slots without slot alerts
   (health warnings may still be sent).

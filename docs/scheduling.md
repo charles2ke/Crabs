@@ -53,6 +53,39 @@ second line of defense for shared self-hosted state.
 Cron has a minimal environment. Load secrets from a root-only (`chmod 600`) file
 or environment, use absolute paths, and keep the interval polite.
 
+## Docker
+
+The image is not published, so build it from a checkout. It runs as an
+unprivileged user (uid 10001) and keeps config and state in `/data`:
+
+```bash
+docker build -t openclaw .
+mkdir -p data && cp examples/dublin.json data/config.json
+sudo chown -R 10001 data
+docker run --rm -v "$PWD/data:/data" openclaw --config /data/config.json --once
+```
+
+Schedule that command from cron or a systemd timer, passing secrets with
+`--env-file secrets.env`. To keep polling in one container instead:
+
+```bash
+docker run -d --name openclaw --restart unless-stopped \
+  --env-file secrets.env -v "$PWD/data:/data" openclaw
+```
+
+A looping container holds the state lock, so stop it before using `--ack`,
+`--snooze`, or `--tick`, then start it again:
+
+```bash
+docker stop openclaw
+docker run --rm --env-file secrets.env -v "$PWD/data:/data" openclaw \
+  --config /data/config.json --watch FR --ack
+docker start openclaw
+```
+
+Keep `state_file` relative, as in the examples, or under `/data`; anything else
+is lost with the container.
+
 ## systemd
 
 `/etc/systemd/system/openclaw.service`:

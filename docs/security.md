@@ -30,6 +30,12 @@ to the configured URL and never to a redirect target; authenticated JSON
 requests refuse redirects altogether. On POSIX systems the `file` notifier
 creates its alert log owner-only (`0600`), like the state file.
 
+The [readiness features](readiness.md) keep the same boundary: a calendar entry
+reserves nothing, and waitlist mode only reads a status. Ticked checklist items
+and expiry dates are stored in the state file. Checklist titles and traveller
+names appear in alerts, so choose notifiers accordingly. The page written by
+`--history-html` leaves them out but shows which routes you watch.
+
 Use generous polling intervals and jitter, validate configuration offline before
 deployment, protect configuration and state files, and remember that public
 Actions logs are world-readable. `--validate-config` makes no network requests,

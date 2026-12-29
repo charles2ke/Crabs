@@ -4,11 +4,11 @@
 | --- | --- | --- |
 | `console` | none | Human-readable stdout alerts. |
 | `file` | `path` | Appends one JSON object per alert as JSON Lines; on POSIX systems a new file is created owner-only (`0600`). |
-| `webhook` | `url`, optional `headers`, `timeout` | POSTs structured JSON; HTTP(S) only. |
+| `webhook` | `url`, optional `headers`, `timeout` | POSTs structured JSON; HTTP(S) only. Has an `ics` field when `calendar` is on. |
 | `telegram` | `bot_token`, `chat_id`, `timeout`, `disable_notification` | Telegram Bot API HTML messages. |
 | `slack` | `webhook_url`, optional `username`, `icon_emoji`, `timeout` | Slack incoming webhook with Block Kit sections. |
 | `discord` | `webhook_url`, optional `username`, `timeout` | Discord webhook with a single embed. |
-| `email` | `host`, `sender`, `recipients`, optional `port`, `username`, `password`, `use_tls`, `use_ssl`, `subject_prefix`, `timeout` | Plain-text email over SMTP. |
+| `email` | `host`, `sender`, `recipients`, optional `port`, `username`, `password`, `use_tls`, `use_ssl`, `subject_prefix`, `timeout` | Plain-text email over SMTP, with `appointment.ics` attached when `calendar` is on. |
 | `ntfy` | `topic`, optional `server`, `token`, `priority`, `tags`, `timeout` | Push notification through ntfy.sh or a self-hosted ntfy server. |
 | `pushover` | `token`, `user`, optional `device`, `priority`, `sound`, `retry`, `expire`, `timeout` | Push notification through the Pushover API. |
 

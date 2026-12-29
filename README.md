@@ -11,6 +11,10 @@ It is a single dependency-free Python package that runs from a checkout, a cron
 job, or a GitHub Actions schedule. The reference use case is applying from
 Ireland at consulates and visa centres in Dublin.
 
+The product and Python package are called **Open Claw** (`openclaw`); **Crabs**
+is only the name of this repository. It is not related to other projects named
+OpenClaw.
+
 The [demo website](https://charles2ke.github.io/Crabs/) shows a real, offline
 run of the Dublin quickstart, recorded whenever the site is published from
 `main`.
@@ -44,6 +48,11 @@ portal.
   windows (fixed dates or a rolling `within_days` horizon), weekday and
   minimum-seat filters, quiet hours, throttling, and cron-safe one-shot
   execution. Past-dated slots are ignored.
+- `--init` creates a config by asking a few questions.
+- Opt-in [application readiness](docs/readiness.md): document checklists,
+  traveller groups, calendar entries, slot ranking, and `--ack`/`--snooze`.
+- Local availability history, with an optional static web page, and waitlist
+  alerts where a portal exposes them.
 - `--list-slots` shows what a portal offers right now and which slots your
   filters keep, without alerting or touching state.
 - Polite by design: a portal's `Retry-After` (HTTP 429 or 503) pauses that watch
@@ -77,7 +86,9 @@ keep polling.
 
 ## Your own config
 
-A minimal config is one notifier and one watch:
+`python -m openclaw --init` asks a few questions and writes a validated
+`config.json`. To write it by hand, a minimal config is one notifier and one
+watch:
 
 ```json
 {
@@ -96,7 +107,8 @@ For a real portal, copy one of the `examples/dublin_http.json`,
 only an endpoint you are entitled to poll. To find where each Schengen state
 takes applications in Dublin, see [Applying from Dublin](docs/dublin.md);
 `examples/dublin_schengen.json` has one template watch per state that links to
-the state's official website in alerts. Secrets belong in environment
+the state's official website in alerts. [Example configs](docs/examples.md) has
+templates for other cities, such as London, Dubai, and New Delhi. Secrets belong in environment
 variables and are referenced as `${VAR}`. Then validate offline before the
 first live run:
 
@@ -144,6 +156,12 @@ FR consulate in Dublin, IE (short-stay): slots_seen=3 successes=12 failures=0 ch
 | `--test-notifiers` | Send one test alert through every notifier and report each result |
 | `--list-slots` | Poll once and print the slots that pass your filters; no alerts, no state writes |
 | `--stats` | Print persisted health statistics without polling |
+| `--init` | Create a config step by step |
+| `--checklist` | Print each watch's document checklist |
+| `--tick ITEM` / `--untick ITEM` | Mark documents as ready or not; `--expires DATE` records an expiry date |
+| `--ack` / `--snooze UNTIL` / `--resume` | Silence a watch until resumed, or until a date or for `7d` or `12h`; then undo it |
+| `--history` / `--history-html PATH` | Show when slots appeared, or write it as a web page |
+| `--watch TEXT` | Choose the watch for the checklist, snooze, and history flags |
 | `--state PATH` | Override `state_file` |
 | `--bootstrap` | On a cold state file, record current slots without slot alerts (health warnings are still sent) |
 | `--lock-timeout SECONDS` | Wait for another run holding the state lock |
@@ -220,10 +238,12 @@ repository. In particular:
 ## Documentation
 
 - [Configuration and CLI](docs/configuration.md)
+- [Application readiness: checklists, snooze, calendar, history](docs/readiness.md)
+- [Example configs and route templates](docs/examples.md)
 - [Provider and authentication reference](docs/providers.md)
 - [Applying from Dublin: Schengen application websites](docs/dublin.md)
 - [Notifier reference](docs/notifiers.md)
-- [Scheduling with Actions, cron, or systemd](docs/scheduling.md)
+- [Scheduling with Actions, cron, systemd, or Docker](docs/scheduling.md)
 - [Security and responsible use](docs/security.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)

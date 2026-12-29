@@ -9,6 +9,22 @@ format. This project follows semantic versioning.
 - Reject non-positive and non-finite Telegram notifier timeouts during configuration.
 
 ### Added
+- `--init` creates a validated config step by step. Secrets are written only as
+  `${VAR}` references.
+- Document checklists per watch (`checklist`, `info_url`), with `--checklist`,
+  `--tick`, `--untick`, and `--expires`. Alerts summarise what is missing.
+- `--ack`, `--snooze`, and `--resume` silence a watch and wake it again.
+- `calendar` adds a calendar entry to alerts: an `.ics` attachment in email, an
+  `ics` field in webhooks, and a Google Calendar link in the text.
+- `--history` and `--history-html` show when slots appeared and the times they
+  appeared most often.
+- `traveller_groups` and `travellers` watch for slots that fit a whole group.
+- `prefer` ranks slots by date, time of day, seats, or distance.
+- Waitlist watches (`"mode": "waitlist"`) for `mock` and `http-json`.
+- Route templates for London, Dubai, New York, New Delhi, and Lagos in
+  `examples/routes/`. CI validates every example offline.
+- A `Dockerfile`, a provider adapter guide, `docs/readiness.md`, and
+  `docs/examples.md`.
 - README screenshots of the demo website, in `docs/images/`.
 - `visametric` provider adapter for VisaMetric-style JSON availability
   endpoints, with offline fixtures and `examples/dublin_visametric.json`. The

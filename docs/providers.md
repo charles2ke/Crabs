@@ -117,19 +117,96 @@ raise RateLimitError("portal asked us to slow down", retry_after=300)
 Without a usable `Retry-After`, the watch simply fails that cycle and is polled
 again on the next one. Keep `poll_interval` and `jitter` conservative either way.
 
+## Waitlists
+
+Some centres run a waiting list instead of an open calendar. A watch with
+`"mode": "waitlist"` alerts when the list opens or your position changes;
+closing is only logged. Open Claw never joins a list or confirms a place.
+
+`http-json` reads a JSON object from `url`; keys may be dotted paths:
+
+```json
+{"country_from": "IE", "country_to": "ES", "city": "Dublin", "mode": "waitlist",
+ "provider": "http-json",
+ "options": {"url": "https://portal.example/waitlist",
+             "waitlist": {"open_key": "status", "open_value": "OPEN", "position_key": "position"}}}
+```
+
+`open_value` defaults to `true`. `mock` takes `{"open": true, "position": 12}`.
+The other providers reject waitlist mode, because no permitted waitlist endpoint
+is known for them.
+
 ## Adding a provider
 
+An adapter turns one permitted endpoint into `Slot` values, using only the
+standard library. The CLI does not load plugins, so for a private adapter,
+register it in a small script and start the CLI from there:
+
 ```python
-from openclaw import Provider, register_provider
+# my_watch.py: python my_watch.py --config config.json --once
+import json
+import sys
+import urllib.error
+import urllib.request
+from datetime import date
+
+from openclaw import Provider, ProviderError, RateLimitError, Slot, register_provider
+from openclaw.cli import main
+
+
+def parse(payload, watch):
+    try:
+        return [
+            Slot(watch=watch, slot_date=date.fromisoformat(day["date"]),
+                 slot_time=day.get("time"), seats=int(day.get("seats", 1)))
+            for day in payload["days"]
+        ]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ProviderError("unexpected calendar format") from exc
+
 
 class MyPortalProvider(Provider):
     name = "my-portal"
 
     def fetch(self, watch):
-        ...  # return a list of openclaw.Slot
+        try:
+            with urllib.request.urlopen(watch.options["url"], timeout=20) as response:
+                return parse(json.load(response), watch)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code == 429:
+                raise RateLimitError("my-portal asked us to slow down") from exc
+            raise ProviderError(f"my-portal answered HTTP {exc.code}") from exc
+        except (OSError, ValueError) as exc:
+            raise ProviderError("my-portal request failed") from exc
+
 
 register_provider(MyPortalProvider.name, MyPortalProvider)
+
+if __name__ == "__main__":
+    sys.exit(main())
 ```
 
-Keep endpoint parsing pure and add offline fixtures; see
-[CONTRIBUTING.md](../CONTRIBUTING.md).
+The contract:
+
+- Return an empty list when there are no slots. Raise `ProviderError` for
+  anything unexpected, so an outage never looks like an empty calendar.
+- Raise `ChallengeError` for a CAPTCHA or anti-bot page and `RateLimitError` for
+  HTTP 429. Never work around either.
+- Only read. Do not book, hold, submit forms, or join lists.
+- Keep parsing separate from requests, and keep credentials and personal data
+  out of errors and booking links.
+- To support waitlists, override `fetch_waitlist` and return a `WaitlistStatus`.
+
+To contribute an adapter, add it to `openclaw/providers/`, document the terms
+that permit polling, and add offline fixtures for normal, empty, malformed, and
+sign-in responses; see [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+### iDATA
+
+There is no iDATA adapter. iDATA runs visa centres in Türkiye for
+[Germany](https://de-tr-appointment.idata.com.tr/) and
+[Italy](https://it-tr-appointment.idata.com.tr/). A web search in December 2026
+found no public or documented availability API; booking appears to need a
+personal account with passport details. If iDATA permits you to poll an
+endpoint, use `http-json` or an adapter like the one above.
