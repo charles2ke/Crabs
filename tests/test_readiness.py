@@ -487,6 +487,26 @@ class HistoryTests(MonitorCase):
         for text in ("<b>Dublin", "Ada", "family", "Photos", "<script"):
             self.assertNotIn(text, page)
 
+    def test_page_sanitizes_provider_times_in_existing_history(self):
+        watch = Watch("IE", "FR", "Dublin")
+        for clock, expected in (
+            ("09:20 - Ada https://portal.invalid/private", " 09:20"),
+            ("Ada https://portal.invalid/private", ""),
+            ("25:90 - Ada https://portal.invalid/private", ""),
+            ("9:20 PM", " 21:20"),
+            ("09:20-10:20", " 09:20"),
+            (None, ""),
+        ):
+            with self.subTest(clock=clock):
+                meta = {"history": {watch.label: {"events": [{
+                    "seen": NOW.isoformat(), "date": SOON, "time": clock, "seats": 2,
+                }]}}}
+                page = history.render_html(meta, [watch], NOW)
+                self.assertIn(f"{SOON}{expected} (2 seat(s))", page)
+                self.assertNotIn("Ada", page)
+                self.assertNotIn("portal.invalid", page)
+                self.assertNotIn("private", page)
+
 
 class SnoozeTests(MonitorCase):
     def test_dropped_improvement_restores_prequeue_baseline_for_later_improvement(self):

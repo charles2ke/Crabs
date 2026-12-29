@@ -561,12 +561,25 @@ class PartnerBookingUrlTests(unittest.TestCase):
     def test_hash_route_with_equals_and_semicolon_credentials(self):
         self.assertEqual(
             redact_booking_url("https://book.invalid/#/token=page;token=secret"),
-            "https://book.invalid/#/token=page",
+            "https://book.invalid/",
         )
         self.assertEqual(
             redact_booking_url("https://book.invalid/#/book;token=secret?centreKey=DUB"),
             "https://book.invalid/#/book?centreKey=DUB",
         )
+
+    def test_booking_hash_route_initial_credentials_are_removed(self):
+        for fragment, expected in (
+            ("/token=hidden", ""),
+            ("!/api_key=hidden?lang=en", "?lang=en"),
+            ("/token=hidden;centreKey=DUB", "centreKey=DUB"),
+            ("/email=private@example.invalid", "/email=%3Credacted%3E"),
+        ):
+            with self.subTest(fragment=fragment):
+                result = redact_booking_url("https://book.invalid/#" + fragment)
+                self.assertEqual(
+                    result, "https://book.invalid/" + ("#" + expected if expected else "")
+                )
 
     def test_semicolon_fields_after_secrets_and_pii_are_preserved(self):
         self.assertEqual(

@@ -383,7 +383,11 @@ def _refuse_secrets(url: str) -> None:
             keep_blank_values=True,
         )
     if "@" in parsed.netloc or any(
-        (is_sensitive_query_key(key) or normalize_query_key(key).endswith("key"))
+        (
+            ENV_PATTERN.search(key)
+            or is_sensitive_query_key(key)
+            or normalize_query_key(key).endswith("key")
+        )
         and not ENV_PATTERN.fullmatch(value)
         for key, value in values
     ):

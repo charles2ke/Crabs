@@ -540,6 +540,27 @@ class RedactUrlTests(unittest.TestCase):
             "https://example.invalid/?pass=%3Credacted%3E#/book?Pass=%3Credacted%3E",
         )
 
+    def test_hash_route_initial_credentials_are_redacted_after_expansion(self):
+        with patch.dict(os.environ, {"ROUTE_SECRET": "hidden-route-value"}):
+            for fragment in (
+                "/token=${ROUTE_SECRET}",
+                "!/api_key=${ROUTE_SECRET}?lang=en",
+                "/token=${ROUTE_SECRET};centreKey=DUB",
+            ):
+                with self.subTest(fragment=fragment):
+                    config = parse_config({"watches": [{
+                        "country_from": "IE", "country_to": "FR", "city": "Dublin",
+                        "provider": "http-json",
+                        "options": {"url": "https://example.invalid/#" + fragment},
+                    }]})
+                    url = redact_url(config.watches[0].options["url"])
+                    self.assertNotIn("hidden-route-value", url)
+                    self.assertIn("%3Credacted%3E", url)
+                    if "centreKey" in fragment:
+                        self.assertIn("centreKey=DUB", url)
+                    if "lang" in fragment:
+                        self.assertIn("lang=en", url)
+
     def test_fragment_secrets_are_redacted_without_destroying_routes(self):
         with patch.dict(os.environ, {"BOOKING_SECRET": "hidden-fragment"}):
             config = parse_config({"watches": [{
@@ -557,7 +578,7 @@ class RedactUrlTests(unittest.TestCase):
         )
         self.assertEqual(
             redact_url("https://example.invalid/#/token=page;token=hidden"),
-            "https://example.invalid/#/token=page;token=%3Credacted%3E",
+            "https://example.invalid/#/token=%3Credacted%3E;token=%3Credacted%3E",
         )
         self.assertEqual(
             redact_url("https://example.invalid/#/book;token=hidden?centreKey=DUB"),

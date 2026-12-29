@@ -53,6 +53,15 @@ class PortalBaseUrlTests(unittest.TestCase):
 
 
 class UrlValidationTests(unittest.TestCase):
+    def test_templated_parameter_names_require_reference_values(self):
+        for field in ("${PARAM}", "prefix_${PARAM}", "%24%7BPARAM%7D"):
+            for part in ("?" + field, "#/book?" + field, "#/" + field):
+                with self.subTest(part=part):
+                    url = "https://example.invalid/" + part
+                    with self.assertRaisesRegex(ValueError, "contains a secret"):
+                        _url(url + "=literal-private-value")
+                    self.assertEqual(_url(url + "=${VALUE}"), url + "=${VALUE}")
+
     def test_hash_route_fragment_query_credentials_are_refused(self):
         for url in (
             "https://example.invalid/#/slots?api_key=secret",

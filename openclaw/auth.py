@@ -109,13 +109,9 @@ def redact_url(url: str) -> str:
     fragment = parsed.fragment
     if "?" in fragment:
         route, fragment_query = fragment.split("?", 1)
-        if route.startswith(("/", "!")):
-            route = _redact_query("route=" + route).removeprefix("route=")
-        elif "=" in route:
+        if "=" in route:
             route = _redact_query(route)
         fragment = route + "?" + _redact_query(fragment_query)
-    elif fragment.startswith(("/", "!")):
-        fragment = _redact_query("route=" + fragment).removeprefix("route=")
     elif "=" in fragment:
         fragment = _redact_query(fragment)
     return urllib.parse.urlunsplit(

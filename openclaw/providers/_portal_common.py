@@ -127,14 +127,10 @@ def redact_booking_url(url: str | None) -> str | None:
     fragment = parsed.fragment
     if "?" in fragment:
         route, fragment_query = fragment.split("?", 1)
-        if route.startswith(("/", "!")):
-            route = _redact_booking_query("route=" + route).removeprefix("route=")
-        elif "=" in route:
+        if "=" in route:
             route = _redact_booking_query(route)
         fragment_query = _redact_booking_query(fragment_query)
         fragment = f"{route}?{fragment_query}" if fragment_query else route
-    elif fragment.startswith(("/", "!")):
-        fragment = _redact_booking_query("route=" + fragment).removeprefix("route=")
     elif "=" in fragment:
         fragment = _redact_booking_query(fragment)
     return urllib.parse.urlunsplit(

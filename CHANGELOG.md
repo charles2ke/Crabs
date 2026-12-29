@@ -7,6 +7,10 @@ format. This project follows semantic versioning.
 
 ### Fixed
 - Reject non-positive and non-finite Telegram notifier timeouts during configuration.
+- Redact credentials at the beginning of hash routes and require environment
+  references for wizard URL values whose parameter names contain placeholders.
+- Render only parsed appointment times in history output, including previously
+  saved history, so provider time annotations cannot expose private text.
 
 ### Changed
 - URL query and fragment value placeholders now percent-encode environment

@@ -177,7 +177,9 @@ def _top(counts: Counter[int]) -> list[tuple[int, int]]:
 
 def slot_text(slot: tuple[date, str | None, int]) -> str:
     when, clock, seats = slot
-    return f"{when.isoformat()}{f' {clock}' if clock else ''} ({seats} seat(s))"
+    parsed = parse_slot_time(clock)
+    time_text = f" {parsed:%H:%M}" if parsed is not None else ""
+    return f"{when.isoformat()}{time_text} ({seats} seat(s))"
 
 
 def opening_text(opening: Opening, limit: int = 5) -> str:
