@@ -5,7 +5,7 @@ from __future__ import annotations
 import abc
 from typing import Callable
 
-from ..models import Slot, Watch
+from ..models import Slot, WaitlistStatus, Watch
 
 
 class ProviderError(RuntimeError):
@@ -58,6 +58,14 @@ class Provider(abc.ABC):
         failures (network problems, unexpected payloads) so the monitor can keep
         polling instead of crashing.
         """
+
+    def fetch_waitlist(self, watch: Watch) -> WaitlistStatus:
+        """Return the waitlist status for a watch in ``waitlist`` mode.
+
+        Only providers whose portal exposes a waitlist override this. It reads
+        the status; joining or confirming a place is always left to the user.
+        """
+        raise ProviderError(f"provider {watch.provider!r} does not support waitlist mode")
 
 
 _REGISTRY: dict[str, Callable[[], Provider]] = {}

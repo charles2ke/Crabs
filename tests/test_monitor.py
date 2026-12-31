@@ -49,6 +49,36 @@ class CollectingNotifier(ConsoleNotifier):
 
 
 class MonitorTests(unittest.TestCase):
+    def test_info_url_credentials_are_redacted_from_alert_notes(self):
+        with patch.dict("os.environ", {"GUIDANCE_TOKEN": "private-token"}):
+            config = parse_config(
+                {
+                    "watches": [
+                        {
+                            "country_from": "IE",
+                            "country_to": "FR",
+                            "city": "Dublin",
+                            "provider": "mock",
+                            "options": {"slots": [{"date": SOON.isoformat()}]},
+                            "info_url": "https://portal.example/guide"
+                            "?token=${GUIDANCE_TOKEN}&centreKey=DUB",
+                        }
+                    ]
+                }
+            )
+        watch = config.watches[0]
+        alert = Alert(
+            watch,
+            (Slot(watch, SOON),),
+            datetime.now(timezone.utc),
+        )
+
+        updated = Monitor(config)._with_notes(alert)
+
+        self.assertNotIn("private-token", updated.message or "")
+        self.assertNotIn("token=", updated.message or "")
+        self.assertIn("centreKey=DUB", updated.message or "")
+
     def test_alerts_only_once_per_slot(self):
         config = make_config([{"date": SOON.isoformat(), "time": "09:20"}])
         notifier = CollectingNotifier()

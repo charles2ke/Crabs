@@ -1,3 +1,4 @@
+import html
 import json
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -149,6 +150,48 @@ class TelegramNotifierTests(unittest.TestCase):
         for day in range(10, 16):
             self.assertEqual(combined.count(f"2026-09-{day}"), 1)
 
+    def test_long_optional_notes_do_not_prevent_slot_delivery(self):
+        watch = Watch("IE", "FR", "Dublin")
+        slots = tuple(
+            Slot(watch, date(2026, 9, day), booking_url=f"https://example.invalid/{day}")
+            for day in range(10, 16)
+        )
+        notes = "Checklist: <passport> & photo\nAdd to calendar: https://example.invalid/?" + (
+            "x&" * 3000
+        )
+        alert = Alert(watch, slots, datetime(2026, 9, 1, tzinfo=timezone.utc), message=notes)
+        session = FakeSession([(200, {"ok": True})] * 100)
+        notifier = TelegramNotifier(TOKEN, "chat-1", session=session, message_limit=260)
+
+        notifier.send(alert)
+
+        messages = [json.loads(request["body"])["text"] for request in session.requests]
+        slot_messages = [message for message in messages if "• " in message]
+        note_messages = messages[len(slot_messages) :]
+        self.assertTrue(all(len(message) <= 260 for message in messages))
+        self.assertGreater(len(slot_messages), 1)
+        self.assertGreater(len(note_messages), 1)
+        self.assertEqual("".join(note_messages), html.escape(notes))
+        for day in range(10, 16):
+            self.assertEqual("\n".join(slot_messages).count(f"2026-09-{day}"), 1)
+        self.assertTrue(
+            all(html.escape(html.unescape(message)) == message for message in note_messages)
+        )
+
+    def test_short_optional_notes_remain_in_slot_message(self):
+        watch = Watch("IE", "FR", "Dublin")
+        alert = Alert(
+            watch,
+            (Slot(watch, date(2026, 9, 14)),),
+            datetime(2026, 9, 1, tzinfo=timezone.utc),
+            message="Checklist: <passport>",
+        )
+
+        messages = TelegramNotifier(TOKEN, "chat-1")._format_messages(alert)
+
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Checklist: &lt;passport&gt;\n• 2026-09-14", messages[0])
+
     def test_formats_test_alert_as_single_message(self):
         alert = Alert(
             watch=Watch("IE", "FR", "Dublin"),
@@ -162,6 +205,27 @@ class TelegramNotifierTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertTrue(messages[0].startswith("<b>Open Claw test alert</b>"))
         self.assertIn("notifications &lt;work&gt;", messages[0])
+
+    def test_splits_long_waitlist_messages_within_telegram_limit(self):
+        alert = Alert(
+            watch=Watch("IE", "FR", "Dublin"),
+            slots=(),
+            created_at=datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc),
+            event_type="waitlist",
+            message="the waitlist is open: " + "x" * 5000,
+        )
+        notifier = TelegramNotifier(TOKEN, "chat-1")
+
+        messages = notifier._format_messages(alert)
+
+        header = notifier._format_header(alert, 0, include_message=False) + "\n"
+        self.assertGreater(len(messages), 1)
+        self.assertTrue(all(len(message) <= 4096 for message in messages))
+        self.assertTrue(all(message.startswith(header) for message in messages))
+        self.assertEqual(
+            "".join(message[len(header) :] for message in messages),
+            html.escape(alert.message),
+        )
 
     def test_redacts_token_in_helper_and_delivery_errors(self):
         raw = f"https://api.telegram.org/bot{TOKEN}/sendMessage"

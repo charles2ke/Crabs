@@ -17,6 +17,9 @@ Expected ``options``::
       "seats_key": "available",      # optional
       "booking_url": "https://example.org/book"
     }
+
+A watch in ``waitlist`` mode instead reads ``"waitlist": {"open_key": "list.open",
+"position_key": "list.position"}`` (dotted paths) from the same endpoint.
 """
 
 from __future__ import annotations
@@ -36,8 +39,13 @@ from ..auth import (
     redact_url,
     requested_delay,
 )
-from ..models import Slot, Watch
-from ._portal_common import CHALLENGE_HINT, looks_like_challenge, redact_booking_url
+from ..models import Slot, WaitlistStatus, Watch
+from ._portal_common import (
+    CHALLENGE_HINT,
+    looks_like_challenge,
+    parse_waitlist,
+    redact_booking_url,
+)
 from .base import (
     AuthenticationError,
     ChallengeError,
@@ -47,6 +55,21 @@ from .base import (
 )
 
 DEFAULT_TIMEOUT = 20.0
+UNSUPPORTED_WAITLIST_PROVIDERS = frozenset(
+    ("vfs-global", "tlscontact", "bls-international", "visametric")
+)
+
+
+def validate_waitlist_settings(settings: Any) -> None:
+    """Validate the response paths before requesting a waitlist endpoint."""
+    if not isinstance(settings, Mapping):
+        raise ProviderError("waitlist mode needs the 'waitlist.open_key' option")
+    for key in ("open_key", "position_key"):
+        if key == "position_key" and key not in settings:
+            continue
+        path = settings.get(key)
+        if not isinstance(path, str) or not path or any(not part for part in path.split(".")):
+            raise ProviderError(f"waitlist.{key} must be a non-empty dotted path")
 
 
 class HttpJsonProvider(Provider):
@@ -60,6 +83,18 @@ class HttpJsonProvider(Provider):
 
     def fetch(self, watch: Watch) -> list[Slot]:
         options = dict(watch.options)
+        items = self._extract_items(self._payload(watch), options.get("items_key"))
+        return self._build_slots(watch, items, options)
+
+    def fetch_waitlist(self, watch: Watch) -> WaitlistStatus:
+        if self.name in UNSUPPORTED_WAITLIST_PROVIDERS:
+            raise ProviderError(f"provider {self.name!r} does not support waitlist mode")
+        settings = watch.options.get("waitlist")
+        validate_waitlist_settings(settings)
+        return parse_waitlist(self._payload(watch), settings)
+
+    def _payload(self, watch: Watch) -> Any:
+        options = dict(watch.options)
         url = options.get("url")
         if not url:
             raise ProviderError(f"watch {watch.label} is missing the 'url' option")
@@ -67,11 +102,8 @@ class HttpJsonProvider(Provider):
         headers = options.get("headers") or {}
         auth = options.get("auth") or {"type": "none"}
         if str(auth.get("type", "none")).lower() == "none":
-            payload = self._get_json(url, headers)
-        else:
-            payload = self._get_json_with_auth(watch, url, headers, auth)
-        items = self._extract_items(payload, options.get("items_key"))
-        return self._build_slots(watch, items, options)
+            return self._get_json(url, headers)
+        return self._get_json_with_auth(watch, url, headers, auth)
 
     def _session_for(self, watch: Watch, auth: dict[str, Any]) -> Session:
         key = "|".join(

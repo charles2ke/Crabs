@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .calendar_invite import DEFAULT_DURATION_MINUTES
 from .models import Watch
+from .readiness import parse_checklist
 
 ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 ENV_ONLY_PATTERN = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
@@ -26,6 +28,10 @@ _WEEKDAY_NUMBERS = {
     **{name[:3]: number for number, name in enumerate(WEEKDAY_NAMES)},
 }
 HEARTBEAT_DEFAULT_TIMEOUT = 10.0
+#: Accepted ``prefer`` entries, applied in the order the user lists them.
+PREFERENCES = ("earliest", "morning", "afternoon", "most_seats", "closest")
+WATCH_MODES = ("slots", "waitlist")
+MAX_CALENDAR_MINUTES = 24 * 60
 
 
 class ConfigError(ValueError):
@@ -55,6 +61,12 @@ class Config:
     weekdays: tuple[int, ...] | None = None
     #: Dead man's switch pinged after every completed cycle: ``url`` and ``timeout``.
     heartbeat: Mapping[str, Any] | None = None
+    #: How to rank simultaneous slots; empty keeps date order.
+    prefer: tuple[str, ...] = ()
+    #: Length of the calendar entry added to slot alerts; ``None`` adds none.
+    calendar_minutes: int | None = None
+    #: Whether to record unfiltered availability history.
+    history_enabled: bool = False
 
 
 def missing_env_vars(value: Any) -> tuple[str, ...]:
@@ -82,15 +94,89 @@ def missing_env_vars(value: Any) -> tuple[str, ...]:
 def _expand_env(value: Any) -> Any:
     """Replace ``${VAR}`` placeholders in strings with environment values.
 
-    This keeps API keys and webhook URLs out of committed config files.
+    Placeholders in URL query and fragment values are URL-encoded. A whole URL
+    placeholder and placeholders in other configuration values keep their
+    ordinary environment-expansion semantics.
     """
-    if isinstance(value, str):
+    def expand(item: Any, *, is_url: bool = False, skip_urls: bool = False) -> Any:
+        if isinstance(item, str):
+            if is_url:
+                return _expand_url_env(item)
+            return ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), ""), item)
+        if isinstance(item, list):
+            return [expand(child, skip_urls=skip_urls) for child in item]
+        if isinstance(item, dict):
+            result = {}
+            for key, child in item.items():
+                in_non_url_mapping = skip_urls or str(key).lower() in {
+                    "query",
+                    "booking_query",
+                    "headers",
+                    "fields",
+                    "body",
+                }
+                normalized_key = str(key).lower()
+                key_is_url = not in_non_url_mapping and (
+                    normalized_key == "url"
+                    or normalized_key.endswith("_url")
+                    or normalized_key in {"availability_path", "booking_path"}
+                )
+                result[key] = expand(
+                    child, is_url=key_is_url, skip_urls=in_non_url_mapping
+                )
+            return result
+        return item
+
+    return expand(value)
+
+
+def _expand_url_env(value: str) -> str:
+    """Expand URL templates without letting a query value add URL delimiters."""
+    # Imported here: auth loads the providers package, which imports auth again.
+    from .auth import is_sensitive_query_key, split_query_fields
+
+    if ENV_ONLY_PATTERN.fullmatch(value):
         return ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), ""), value)
-    if isinstance(value, list):
-        return [_expand_env(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _expand_env(item) for key, item in value.items()}
-    return value
+
+    def expand_text(text: str) -> str:
+        return ENV_PATTERN.sub(lambda match: os.environ.get(match.group(1), ""), text)
+
+    prefix, hash_mark, fragment = value.partition("#")
+    before_query, question_mark, query = prefix.partition("?")
+
+    def expand_query(text: str) -> str:
+        expanded = []
+        # A semicolon may belong to a value, so split the way redaction does.
+        for separator, field in split_query_fields(text, is_sensitive_query_key):
+            key, equals, field_value = field.partition("=")
+            if equals:
+                field = expand_text(key) + equals + ENV_PATTERN.sub(
+                    lambda match: urllib.parse.quote(
+                        os.environ.get(match.group(1), ""), safe=""
+                    ),
+                    field_value,
+                )
+            else:
+                field = expand_text(key)
+            expanded.append(separator + field)
+        return "".join(expanded)
+
+    if question_mark:
+        query = expand_query(query)
+    if hash_mark:
+        if "?" in fragment:
+            fragment_route, fragment_query = fragment.split("?", 1)
+            fragment = expand_query(fragment_route) + "?" + expand_query(fragment_query)
+        elif "=" in fragment:
+            fragment = expand_query(fragment)
+        else:
+            fragment = expand_text(fragment)
+
+    return (
+        expand_text(before_query)
+        + (question_mark + query if question_mark else "")
+        + (hash_mark + fragment if hash_mark else "")
+    )
 
 
 def _parse_date(raw: Any, label: str) -> date | None:
@@ -139,6 +225,90 @@ def _parse_weekdays(raw: Any, label: str) -> tuple[int, ...] | None:
             )
         numbers.add(number)
     return tuple(sorted(numbers))
+
+
+def _parse_timezone(raw: Any, label: str) -> str | None:
+    if raw in (None, ""):
+        return None
+    try:
+        ZoneInfo(str(raw))
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        raise ConfigError(f"{label} is unknown: {raw!r}") from exc
+    return str(raw)
+
+
+def _parse_prefer(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise ConfigError("'prefer' must be a list of names")
+    prefer = tuple(item.strip().lower() for item in raw)
+    unknown = sorted(set(prefer) - set(PREFERENCES))
+    if unknown:
+        raise ConfigError(
+            f"'prefer' has unknown entries: {', '.join(unknown)}; "
+            f"use {', '.join(PREFERENCES)}"
+        )
+    if {"morning", "afternoon"} <= set(prefer):
+        raise ConfigError("'prefer' cannot list both 'morning' and 'afternoon'")
+    return prefer
+
+
+def _parse_calendar(raw: Any) -> int | None:
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        return DEFAULT_DURATION_MINUTES
+    if not isinstance(raw, Mapping) or set(raw) - {"duration_minutes"}:
+        raise ConfigError("'calendar' must be true, false, or {\"duration_minutes\": N}")
+    return _parse_positive_int(
+        raw.get("duration_minutes", DEFAULT_DURATION_MINUTES),
+        "'calendar.duration_minutes'",
+        MAX_CALENDAR_MINUTES,
+    )
+
+
+def _parse_traveller_groups(raw: Any) -> dict[str, tuple[str, ...]]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ConfigError("'traveller_groups' must be an object")
+    groups: dict[str, tuple[str, ...]] = {}
+    for name, members in raw.items():
+        if (
+            not isinstance(members, list)
+            or not members
+            or not all(isinstance(member, str) and member.strip() for member in members)
+        ):
+            raise ConfigError(f"traveller group {name!r} must be a non-empty list of names")
+        people = tuple(member.strip() for member in members)
+        if len(set(people)) != len(people):
+            raise ConfigError(f"traveller group {name!r} lists a name twice")
+        groups[str(name)] = people
+    return groups
+
+
+def _parse_info_url(raw: Any) -> str | None:
+    if raw in (None, ""):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(str(raw))
+        valid = parsed.scheme.lower() in ("http", "https") and bool(parsed.hostname)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ConfigError("watch 'info_url' must be an http(s) URL with a host")
+    return str(raw)
+
+
+def _parse_distance(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ConfigError("watch 'distance_km' must be a number")
+    if not math.isfinite(raw) or raw < 0:
+        raise ConfigError("watch 'distance_km' cannot be negative")
+    return float(raw)
 
 
 def _parse_heartbeat(value: Any) -> Mapping[str, Any] | None:
@@ -371,6 +541,9 @@ def parse_config(data: Mapping[str, Any]) -> Config:
     )
     global_weekdays = _parse_weekdays(data.get("weekdays"), "'weekdays'")
 
+    groups = _parse_traveller_groups(data.get("traveller_groups"))
+    global_timezone = _parse_timezone(data.get("timezone"), "'timezone'")
+
     watches: list[Watch] = []
     for entry in raw_watches:
         if not isinstance(entry, Mapping):
@@ -399,6 +572,43 @@ def parse_config(data: Mapping[str, Any]) -> Config:
                 f"watch for {entry['city']} has an empty date window: effective "
                 f"'earliest' {effective_earliest} is after 'latest' {effective_latest}"
             )
+        mode = str(entry.get("mode", "slots")).lower()
+        if mode not in WATCH_MODES:
+            raise ConfigError(f"watch 'mode' must be one of: {', '.join(WATCH_MODES)}")
+        if mode == "waitlist" and "alert_on" in entry:
+            raise ConfigError("watch 'alert_on' does not apply to waitlist mode; remove it")
+        if mode == "waitlist":
+            from .providers.base import ProviderError
+            from .providers.http_json import (
+                UNSUPPORTED_WAITLIST_PROVIDERS,
+                validate_waitlist_settings,
+            )
+
+            # Private registered providers define their own waitlist options.
+            provider = str(entry.get("provider", "mock")).lower()
+            if provider in UNSUPPORTED_WAITLIST_PROVIDERS:
+                raise ConfigError(f"provider {provider!r} does not support waitlist mode")
+            try:
+                if provider == "http-json":
+                    validate_waitlist_settings(options.get("waitlist"))
+                elif provider == "mock":
+                    from .providers._portal_common import parse_waitlist
+
+                    parse_waitlist(
+                        options.get("waitlist"), {"open_key": "open", "position_key": "position"}
+                    )
+            except ProviderError as exc:
+                raise ConfigError(str(exc)) from exc
+        group = entry.get("travellers")
+        if group is not None and (not isinstance(group, str) or group not in groups):
+            raise ConfigError(
+                f"watch 'travellers' must name a group in 'traveller_groups', not {group!r}"
+            )
+        travellers = groups[group] if group is not None else ()
+        try:
+            checklist = parse_checklist(entry.get("checklist"), travellers)
+        except ValueError as exc:
+            raise ConfigError(f"watch 'checklist' {exc}") from exc
         watches.append(
             Watch(
                 country_from=str(entry["country_from"]),
@@ -433,6 +643,14 @@ def parse_config(data: Mapping[str, Any]) -> Config:
                     entry.get("within_days"), "watch 'within_days'", MAX_WITHIN_DAYS
                 ),
                 weekdays=_parse_weekdays(entry.get("weekdays"), "watch 'weekdays'"),
+                mode=mode,
+                checklist=checklist,
+                info_url=_parse_info_url(entry.get("info_url")),
+                traveller_group=group,
+                travellers=travellers,
+                distance_km=_parse_distance(entry.get("distance_km")),
+                timezone=_parse_timezone(entry.get("timezone"), "watch 'timezone'")
+                or global_timezone,
             )
         )
 
@@ -454,6 +672,9 @@ def parse_config(data: Mapping[str, Any]) -> Config:
         raise ConfigError("'jitter' cannot be negative")
 
     state_file = data.get("state_file")
+    history_enabled = data.get("history", False)
+    if not isinstance(history_enabled, bool):
+        raise ConfigError("'history' must be true or false")
     return Config(
         watches=tuple(watches),
         notifiers=tuple(dict(spec) for spec in raw_notifiers),
@@ -483,6 +704,9 @@ def parse_config(data: Mapping[str, Any]) -> Config:
         within_days=global_within_days,
         weekdays=global_weekdays,
         heartbeat=_parse_heartbeat(data.get("heartbeat")),
+        prefer=_parse_prefer(data.get("prefer")),
+        calendar_minutes=_parse_calendar(data.get("calendar")),
+        history_enabled=history_enabled,
     )
 
 

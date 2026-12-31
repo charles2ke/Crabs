@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import replace
 from email.message import EmailMessage
 from pathlib import Path
 from time import sleep
@@ -109,6 +110,12 @@ def _fit_lines(
     omitted, so real portals with hundreds of slots never break delivery.
     """
     text = header
+    if measure(text) > limit:
+        ellipsis = "…"
+        ellipsis_size = measure(ellipsis)
+        if ellipsis_size <= limit:
+            return _clip(text, limit - ellipsis_size, measure) + ellipsis
+        return _clip(text, limit, measure)
     for index, line in enumerate(lines):
         remaining = len(lines) - index
         candidate = f"{text}\n{line}"
@@ -118,6 +125,29 @@ def _fit_lines(
             return truncated if measure(truncated) <= limit else _clip(text, limit, measure)
         text = candidate
     return text
+
+
+def _alert_body(
+    alert: Alert,
+    lines: Sequence[str],
+    limit: int,
+    measure: Callable[[str], int] = len,
+    header: str = "",
+) -> str:
+    """Return ``header``, the slot ``lines``, and the alert message within ``limit``.
+
+    With slots, the message holds extra notes: they follow the slots and use at
+    most half the space, dropping whole lines so a link is never cut.
+    """
+    if not alert.slots or not alert.message:
+        parts = [part for part in (header, alert.message) if part]
+        return _fit_lines("\n".join(parts), lines, limit, measure).strip()
+    notes = ""
+    for note in alert.message.splitlines():
+        candidate = f"{notes}\n{note}"
+        if measure(candidate) <= limit // 2:
+            notes = candidate
+    return _fit_lines(header, lines, limit - measure(notes), measure).strip() + notes
 
 
 def _clip(text: str, limit: int, measure: Callable[[str], int] = len) -> str:
@@ -134,6 +164,26 @@ def _utf8_len(text: str) -> int:
 
 def _first_booking_url(alert: Alert) -> str | None:
     return next((slot.booking_url for slot in alert.slots if slot.booking_url), None)
+
+
+def _first_calendar_url(alert: Alert) -> str | None:
+    prefix = "Add the first slot to your calendar: "
+    for line in (alert.message or "").splitlines():
+        if not line.startswith(prefix):
+            continue
+        url = line[len(prefix) :]
+        try:
+            parsed = urllib.parse.urlsplit(url)
+        except ValueError:
+            continue
+        if (
+            parsed.scheme == "https"
+            and parsed.netloc == "calendar.google.com"
+            and parsed.path == "/calendar/render"
+            and parsed.query
+        ):
+            return url
+    return None
 
 
 def _plain_slot_line(slot: Slot) -> str:
@@ -242,6 +292,8 @@ class WebhookNotifier(Notifier):
                 for slot in alert.slots
             ],
         }
+        if alert.calendar:
+            payload["ics"] = alert.calendar
         body = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
             self.url, data=body, headers={"Content-Type": "application/json"}
@@ -299,12 +351,31 @@ class TelegramNotifier(Notifier):
     def _format_messages(self, alert: Alert) -> list[str]:
         if alert.event_type == "health":
             return [self._format_header(alert, 0)]
+        if not alert.slots:
+            header = self._format_header(alert, 0, include_message=False)
+            if not alert.message:
+                return [header]
+            message = html.escape(alert.message)
+            full = f"{header}\n{message}"
+            if len(full) <= self.message_limit:
+                return [full]
+            prefix = f"{header}\n"
+            available = self.message_limit - len(prefix)
+            if available <= 0:
+                raise NotifierError("Telegram message header exceeds the message length limit")
+            return [
+                f"{prefix}{chunk}"
+                for chunk in self._split_escaped_text(alert.message, available)
+            ]
         chunks: list[list[str]] = []
         current_lines: list[str] = []
         for slot in alert.slots:
             line = self._format_slot(slot)
             header = self._format_header(
-                alert, len(current_lines) + 1, continuation=bool(chunks)
+                alert,
+                len(current_lines) + 1,
+                continuation=bool(chunks),
+                include_message=False,
             )
             candidate = "\n".join([header, *current_lines, line])
             if len(candidate) <= self.message_limit:
@@ -317,24 +388,41 @@ class TelegramNotifier(Notifier):
 
             chunks.append(current_lines)
             current_lines = [line]
-            header = self._format_header(alert, 1, continuation=True)
+            header = self._format_header(alert, 1, continuation=True, include_message=False)
             if len("\n".join([header, line])) > self.message_limit:
                 raise NotifierError(
                     "continuation slot line exceeds the Telegram message length limit"
                 )
         chunks.append(current_lines)
-        return [
+        messages = [
             "\n".join(
                 [
-                    self._format_header(alert, len(chunk), continuation=index > 0),
+                    self._format_header(
+                        alert, len(chunk), continuation=index > 0, include_message=False
+                    ),
                     *chunk,
                 ]
             )
             for index, chunk in enumerate(chunks)
         ]
+        if alert.message:
+            notes = html.escape(alert.message)
+            header = self._format_header(alert, len(chunks[0]), include_message=False)
+            inline = "\n".join([header, notes, *chunks[0]])
+            if len(inline) <= self.message_limit:
+                messages[0] = inline
+            else:
+                messages.extend(self._split_escaped_text(alert.message, self.message_limit))
+        return messages
 
     @staticmethod
-    def _format_header(alert: Alert, count: int, *, continuation: bool = False) -> str:
+    def _format_header(
+        alert: Alert,
+        count: int,
+        *,
+        continuation: bool = False,
+        include_message: bool = True,
+    ) -> str:
         suffix = " (continued)" if continuation else ""
         city = html.escape(str(alert.watch.city or ""))
         country_from = html.escape(str(alert.watch.country_from or ""))
@@ -344,6 +432,8 @@ class TelegramNotifier(Notifier):
             heading = "<b>Provider health warning</b>"
         elif alert.event_type == "test":
             heading = "<b>Open Claw test alert</b>"
+        elif alert.event_type == "waitlist":
+            heading = "<b>Waitlist update</b>"
         else:
             event = html.escape(alert.event_type)
             heading = f"<b>{count} {event} Schengen slot(s){suffix}</b>"
@@ -353,9 +443,28 @@ class TelegramNotifier(Notifier):
             f"Destination: {country_to}",
             f"Visa category: {visa_category}",
         ]
-        if alert.message:
+        if alert.message and not continuation and include_message:
             lines.append(html.escape(alert.message))
         return "\n".join(lines)
+
+    @staticmethod
+    def _split_escaped_text(text: str, limit: int) -> list[str]:
+        chunks: list[str] = []
+        current: list[str] = []
+        size = 0
+        for char in text:
+            escaped = html.escape(char)
+            if size + len(escaped) > limit:
+                if not current:
+                    raise NotifierError("Telegram message limit is too small for escaped text")
+                chunks.append("".join(current))
+                current = []
+                size = 0
+            current.append(escaped)
+            size += len(escaped)
+        if current:
+            chunks.append("".join(current))
+        return chunks
 
     @staticmethod
     def _format_slot(slot: Slot) -> str:
@@ -465,13 +574,11 @@ class SlackNotifier(Notifier):
 
     def send(self, alert: Alert) -> None:
         summary = self._summary(alert)
-        lines: list[str] = []
-        if alert.message:
-            lines.append(alert.message)
-        lines.extend(self._format_slot(slot) for slot in alert.slots)
-        body = _fit_lines(
-            f"*{summary}*", lines,
+        body = _alert_body(
+            alert,
+            [self._format_slot(slot) for slot in alert.slots],
             SLACK_BLOCK_TEXT_LIMIT,
+            header=f"*{summary}*",
         )
         payload: dict[str, Any] = {
             "text": summary,
@@ -503,6 +610,8 @@ class SlackNotifier(Notifier):
             return f"Provider health warning for {alert.watch.label}"
         if alert.event_type == "test":
             return f"Open Claw test alert for {alert.watch.label}"
+        if alert.event_type == "waitlist":
+            return f"Update for {alert.watch.label}"
         return (
             f"{len(alert.slots)} {alert.event_type} Schengen slot(s) for "
             f"{alert.watch.label}"
@@ -537,11 +646,11 @@ class DiscordNotifier(Notifier):
 
     def send(self, alert: Alert) -> None:
         title = SlackNotifier._summary(alert)
-        description = _fit_lines(
-            alert.message or "",
+        description = _alert_body(
+            alert,
             [self._format_slot(slot) for slot in alert.slots],
             DISCORD_EMBED_DESCRIPTION_LIMIT,
-        ).strip()
+        )
         embed: dict[str, Any] = {
             "title": title[:256],
             "timestamp": alert.created_at.isoformat(),
@@ -637,6 +746,13 @@ class EmailNotifier(Notifier):
         message.set_content(
             f"{alert.created_at.isoformat(timespec='seconds')}\n\n{alert.to_text()}\n"
         )
+        if alert.calendar:
+            message.add_attachment(
+                alert.calendar.encode("utf-8"),
+                maintype="text",
+                subtype="calendar",
+                filename="appointment.ics",
+            )
         try:
             with self.smtp_factory(self.host, self.port, timeout=self.timeout) as client:
                 if self.use_tls:
@@ -686,12 +802,12 @@ class NtfyNotifier(Notifier):
 
     def send(self, alert: Alert) -> None:
         title = _clip(SlackNotifier._summary(alert), NTFY_TITLE_LIMIT_BYTES, _utf8_len)
-        message = _fit_lines(
-            alert.message or "",
+        message = _alert_body(
+            alert,
             [_plain_slot_line(slot) for slot in alert.slots],
             NTFY_MESSAGE_LIMIT_BYTES,
             _utf8_len,
-        ).strip()
+        )
         payload: dict[str, Any] = {
             "topic": self.topic,
             "title": title,
@@ -750,11 +866,23 @@ class PushoverNotifier(Notifier):
 
     def send(self, alert: Alert) -> None:
         title = _clip(SlackNotifier._summary(alert), PUSHOVER_TITLE_LIMIT)
-        message = _fit_lines(
-            alert.message or "",
-            [_plain_slot_line(slot) for slot in alert.slots],
-            PUSHOVER_MESSAGE_LIMIT,
-        ).strip()
+        calendar_url = _first_calendar_url(alert)
+        calendar_note = (
+            f"Add the first slot to your calendar: {calendar_url}" if calendar_url else None
+        )
+        lines = [_plain_slot_line(slot) for slot in alert.slots]
+        if calendar_note and len(calendar_note) <= PUSHOVER_MESSAGE_LIMIT:
+            notes = (alert.message or "").splitlines()
+            notes.remove(calendar_note)
+            remaining = PUSHOVER_MESSAGE_LIMIT - len(calendar_note)
+            body = (
+                _alert_body(replace(alert, message="\n".join(notes)), lines, remaining - 1)
+                if remaining > 1
+                else ""
+            )
+            message = f"{body}\n{calendar_note}" if body else calendar_note
+        else:
+            message = _alert_body(alert, lines, PUSHOVER_MESSAGE_LIMIT)
         fields: dict[str, str] = {
             "token": self.token,
             "user": self.user,
@@ -763,10 +891,16 @@ class PushoverNotifier(Notifier):
             "priority": str(self.priority),
             "timestamp": str(int(alert.created_at.timestamp())),
         }
-        url = _first_booking_url(alert)
-        if url and len(url) <= PUSHOVER_URL_LIMIT:
+        booking_url = _first_booking_url(alert)
+        url = next(
+            (url for url in (booking_url, calendar_url) if url and len(url) <= PUSHOVER_URL_LIMIT),
+            None,
+        )
+        if url:
             fields["url"] = url
-            fields["url_title"] = "Open booking page"
+            fields["url_title"] = (
+                "Open calendar" if url == calendar_url else "Open booking page"
+            )
         if self.device:
             fields["device"] = self.device
         if self.sound:

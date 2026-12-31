@@ -7,8 +7,33 @@ format. This project follows semantic versioning.
 
 ### Fixed
 - Reject non-positive and non-finite Telegram notifier timeouts during configuration.
+- Redact credentials at the beginning of hash routes and require environment
+  references for wizard URL values whose parameter names contain placeholders.
+- Render only parsed appointment times in history output, including previously
+  saved history, so provider time annotations cannot expose private text.
+
+### Changed
+- URL query and fragment value placeholders now percent-encode environment
+  values. Store raw values rather than pre-encoded ones: for example, use
+  `abc+def` rather than `abc%2Bdef`. Whole-URL placeholders remain unchanged.
 
 ### Added
+- `--init` creates a validated config step by step. Secrets are written only as
+  `${VAR}` references.
+- Document checklists per watch (`checklist`, `info_url`), with `--checklist`,
+  `--tick`, `--untick`, and `--expires`. Alerts summarise what is missing.
+- `--ack`, `--snooze`, and `--resume` silence a watch and wake it again.
+- `calendar` adds a calendar entry to alerts: an `.ics` attachment in email, an
+  `ics` field in webhooks, and a Google Calendar link in the text.
+- `--history` and `--history-html` show when slots appeared and the times they
+  appeared most often.
+- `traveller_groups` and `travellers` watch for slots that fit a whole group.
+- `prefer` ranks slots by date, time of day, seats, or distance.
+- Waitlist watches (`"mode": "waitlist"`) for `mock` and `http-json`.
+- Route templates for London, Dubai, New York, New Delhi, and Lagos in
+  `examples/routes/`. CI validates every example offline.
+- A `Dockerfile`, a provider adapter guide, `docs/readiness.md`, and
+  `docs/examples.md`.
 - README screenshots of the demo website, in `docs/images/`.
 - `visametric` provider adapter for VisaMetric-style JSON availability
   endpoints, with offline fixtures and `examples/dublin_visametric.json`. The
@@ -52,8 +77,9 @@ format. This project follows semantic versioning.
   by their exact names, and phone numbers and given, family, and full names are
   now included.
 - `http-json` booking links hide personal fields such as passport numbers, as
-  the partner adapters' links already did; as with those links, the query
-  string is re-encoded in the process.
+  the partner adapters' links already did.
+- Booking links in alerts and queued retries remove URL userinfo and recognized
+  credential parameters; links that require those credentials may no longer work.
 
 ## [1.1.0] - 2026-11-22
 

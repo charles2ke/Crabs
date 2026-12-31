@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import re
 import urllib.parse
 from datetime import date, datetime
 from typing import Any, Mapping
 
-from ..auth import normalize_query_key, redact_url
-from ..models import Slot, Watch
+from ..auth import is_sensitive_query_key, normalize_query_key, redact_url, split_query_fields
+from ..models import Slot, WaitlistStatus, Watch
 from .base import AuthenticationError, ChallengeError, ProviderError, RateLimitError
 
 #: Markers that identify CAPTCHA, anti-bot, or WAF interstitial responses.
@@ -113,7 +114,7 @@ def fallback_booking_url(options: Mapping[str, Any]) -> str:
 
 
 def redact_booking_url(url: str | None) -> str | None:
-    """Redact common personal identifiers from booking-link query parameters."""
+    """Redact personal identifiers and credential material from booking links."""
     if not url:
         return None
     try:
@@ -121,15 +122,40 @@ def redact_booking_url(url: str | None) -> str | None:
     except ValueError:
         return None
 
-    query_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    redacted = [
-        (key, "<redacted>" if normalize_query_key(key) in _PII_QUERY_KEYS else value)
-        for key, value in query_pairs
-    ]
-    query_text = urllib.parse.urlencode(redacted, doseq=True)
+    netloc = parsed.netloc.rsplit("@", 1)[1] if "@" in parsed.netloc else parsed.netloc
+    query_text = _redact_booking_query(parsed.query)
+    fragment = parsed.fragment
+    if "?" in fragment:
+        route, fragment_query = fragment.split("?", 1)
+        if "=" in route:
+            route = _redact_booking_query(route)
+        fragment_query = _redact_booking_query(fragment_query)
+        fragment = f"{route}?{fragment_query}" if fragment_query else route
+    elif "=" in fragment:
+        fragment = _redact_booking_query(fragment)
     return urllib.parse.urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, query_text, parsed.fragment)
+        (parsed.scheme, netloc, parsed.path, query_text, fragment)
     )
+
+
+def _redact_booking_query(query: str) -> str:
+    # A semicolon may be part of a value. Treat it as a separator only when
+    # either neighboring field contains a credential or personal-data key.
+    def sensitive(key: str) -> bool:
+        return is_sensitive_query_key(key) or normalize_query_key(key) in _PII_QUERY_KEYS
+
+    kept: list[str] = []
+    for separator, field in split_query_fields(query, sensitive):
+        raw_key, _, _ = field.partition("=")
+        key = urllib.parse.unquote_plus(raw_key)
+        if is_sensitive_query_key(key):
+            continue
+        if normalize_query_key(key) in _PII_QUERY_KEYS:
+            field = raw_key + "=%3Credacted%3E"
+        if kept:
+            kept.append(separator)
+        kept.append(field)
+    return "".join(kept)
 
 
 def looks_like_challenge(text: str) -> bool:
@@ -239,3 +265,32 @@ def clarify_http_error(exc: ProviderError, url: str) -> ProviderError:
             "portal appears temporarily unavailable"
         )
     return exc
+
+
+def parse_waitlist(payload: Any, settings: Any) -> WaitlistStatus:
+    """Read a waitlist status using the ``options.waitlist`` mapping.
+
+    ``open_key`` and ``position_key`` are dotted paths. The list is open when
+    the value at ``open_key`` equals ``open_value`` (default ``true``).
+    """
+    if not isinstance(settings, Mapping) or not settings.get("open_key"):
+        raise ProviderError("waitlist mode needs the 'waitlist.open_key' option")
+    missing = object()
+    raw_open = value_at(payload, str(settings["open_key"]), default=missing)
+    if raw_open is missing:
+        raise ProviderError(f"response has no {settings['open_key']!r} value")
+    position: int | None = None
+    if settings.get("position_key"):
+        raw_position = value_at(payload, str(settings["position_key"]))
+        if raw_position is not None:
+            if isinstance(raw_position, bool):
+                raise ProviderError("waitlist position is not a whole number")
+            try:
+                if isinstance(raw_position, float) and not math.isfinite(raw_position):
+                    raise ValueError("non-finite value is not a position")
+                position = int(raw_position)
+                if not isinstance(raw_position, str) and raw_position != position:
+                    raise ValueError("fractional value is not a position")
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ProviderError("waitlist position is not a whole number") from exc
+    return WaitlistStatus(open=raw_open == settings.get("open_value", True), position=position)

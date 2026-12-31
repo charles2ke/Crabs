@@ -1,0 +1,35 @@
+{
+  "metadata": {
+    "name": "London to France (TLScontact)",
+    "notes": "Template only: the example.invalid endpoint and the codes are placeholders. Replace them only with an endpoint you are entitled to poll, and follow the portal's terms. Check the official page in 'info_url' for the centre that handles your application."
+  },
+  "poll_interval": 900,
+  "jitter": 180,
+  "timezone": "Europe/London",
+  "calendar": true,
+  "state_file": ".openclaw/london_france-state.json",
+  "notifiers": [
+    {
+      "type": "console"
+    }
+  ],
+  "watches": [
+    {
+      "country_from": "GB",
+      "country_to": "FR",
+      "city": "London",
+      "visa_category": "short-stay",
+      "provider": "tlscontact",
+      "info_url": "https://visas-fr.tlscontact.com/en-us/country/gb/vac/gbLON2fr/application-process",
+      "checklist": true,
+      "options": {
+        "base_url": "https://portal.example.invalid",
+        "availability_path": "/availability",
+        "location_code": "REPLACE_ME",
+        "category_code": "REPLACE_ME",
+        "destination_code": "REPLACE_ME",
+        "booking_url": "https://visas-fr.tlscontact.com/en-us/country/gb/vac/gbLON2fr/application-process"
+      }
+    }
+  ]
+}

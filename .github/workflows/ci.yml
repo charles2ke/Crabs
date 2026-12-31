@@ -53,3 +53,12 @@ jobs:
       - run: python -m pip install '.[dev]'
       - run: python -m build
       - run: .github/scripts/smoke-test-wheel.sh dist/*.whl
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t openclaw .
+      # Validates offline; a real run would exit 10 when it alerts.
+      - run: docker run --rm -v "$PWD/examples:/data:ro" openclaw --config /data/dublin.json --validate-config

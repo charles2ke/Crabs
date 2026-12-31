@@ -19,6 +19,7 @@ from openclaw.notifiers import (
     NTFY_MESSAGE_LIMIT_BYTES,
     PUSHOVER_API_URL,
     PUSHOVER_MESSAGE_LIMIT,
+    PUSHOVER_URL_LIMIT,
     SLACK_BLOCK_TEXT_LIMIT,
     ConsoleNotifier,
     DiscordNotifier,
@@ -452,6 +453,37 @@ class NtfyNotifierTests(unittest.TestCase):
         self.assertNotIn("tags", payload)
         self.assertNotIn("click", payload)
 
+    def test_click_remains_booking_link_when_calendar_link_is_present(self):
+        base = make_alert()
+        alert = Alert(
+            watch=base.watch,
+            slots=base.slots,
+            created_at=base.created_at,
+            message=(
+                "Add the first slot to your calendar: "
+                "https://calendar.google.com/calendar/render?action=TEMPLATE&dates=20260914T092000/20260914T095000"
+            ),
+        )
+        with patch("urllib.request.urlopen", return_value=FakeResponse()) as urlopen:
+            NtfyNotifier("alerts").send(alert)
+        payload = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual(payload["click"], "https://book.invalid")
+        self.assertIn("Add the first slot to your calendar", payload["message"])
+
+    def test_long_waitlist_message_is_bounded_in_bytes(self):
+        alert = Alert(
+            watch=Watch("IE", "FR", "Dublin"),
+            slots=(),
+            created_at=datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc),
+            event_type="waitlist",
+            message="é" * 5000,
+        )
+        with patch("urllib.request.urlopen", return_value=FakeResponse()) as urlopen:
+            NtfyNotifier("alerts").send(alert)
+        message = json.loads(urlopen.call_args.args[0].data)["message"]
+        self.assertLessEqual(len(message.encode("utf-8")), NTFY_MESSAGE_LIMIT_BYTES)
+        self.assertTrue(message.endswith("…"))
+
     def test_long_digest_fits_the_byte_limit(self):
         with patch("urllib.request.urlopen", return_value=FakeResponse()) as urlopen:
             NtfyNotifier("alerts").send(many_slots_alert())
@@ -524,6 +556,116 @@ class PushoverNotifierTests(unittest.TestCase):
             )
         fields = self.fields(urlopen)
         self.assertEqual((fields["retry"], fields["expire"]), ("120", "600"))
+
+    def test_calendar_link_in_message_keeps_booking_link(self):
+        base = make_alert()
+        alert = Alert(
+            watch=base.watch,
+            slots=base.slots,
+            created_at=base.created_at,
+            message=(
+                "Add the first slot to your calendar: "
+                "https://calendar.google.com/calendar/render?action=TEMPLATE&dates=20260914T092000/20260914T095000"
+            ),
+        )
+        with patch(
+            "urllib.request.urlopen", return_value=JsonResponse({"status": 1})
+        ) as urlopen:
+            PushoverNotifier(self.TOKEN, self.USER).send(alert)
+        fields = self.fields(urlopen)
+        self.assertEqual(fields["url"], "https://book.invalid")
+        self.assertEqual(fields["url_title"], "Open booking page")
+        self.assertIn(alert.message, fields["message"])
+        self.assertIn("2026-09-14 09:20", fields["message"])
+
+    def test_long_calendar_link_is_preserved_in_message(self):
+        base = make_alert()
+        calendar_note = (
+            "Add the first slot to your calendar: "
+            "https://calendar.google.com/calendar/render?x="
+            + "x" * PUSHOVER_URL_LIMIT
+        )
+        alert = Alert(
+            watch=base.watch,
+            slots=base.slots,
+            created_at=base.created_at,
+            message="Unimportant: " + "y" * 700 + "\n" + calendar_note,
+        )
+        with patch(
+            "urllib.request.urlopen", return_value=JsonResponse({"status": 1})
+        ) as urlopen:
+            PushoverNotifier(self.TOKEN, self.USER).send(alert)
+        fields = self.fields(urlopen)
+        self.assertEqual(fields["url"], "https://book.invalid")
+        self.assertIn(calendar_note, fields["message"])
+        self.assertIn("2026-09-14 09:20", fields["message"])
+        self.assertLessEqual(len(fields["message"]), PUSHOVER_MESSAGE_LIMIT)
+
+    def test_calendar_link_used_as_url_when_booking_link_missing(self):
+        base = make_alert()
+        slot = Slot(base.watch, date(2026, 9, 14), "09:20")
+        calendar_url = "https://calendar.google.com/calendar/render?action=TEMPLATE"
+        alert = Alert(
+            base.watch, (slot,), base.created_at,
+            message=f"Add the first slot to your calendar: {calendar_url}",
+        )
+        with patch(
+            "urllib.request.urlopen", return_value=JsonResponse({"status": 1})
+        ) as urlopen:
+            PushoverNotifier(self.TOKEN, self.USER).send(alert)
+        fields = self.fields(urlopen)
+        self.assertEqual(fields["url"], calendar_url)
+        self.assertEqual(fields["url_title"], "Open calendar")
+
+    def test_calendar_note_too_long_for_message_keeps_booking_link(self):
+        base = make_alert()
+        alert = Alert(
+            base.watch, base.slots, base.created_at,
+            message=(
+                "Add the first slot to your calendar: "
+                "https://calendar.google.com/calendar/render?x=" + "x" * 1024
+            ),
+        )
+        with patch(
+            "urllib.request.urlopen", return_value=JsonResponse({"status": 1})
+        ) as urlopen:
+            PushoverNotifier(self.TOKEN, self.USER).send(alert)
+        fields = self.fields(urlopen)
+        self.assertEqual(fields["url"], "https://book.invalid")
+        self.assertLessEqual(len(fields["message"]), PUSHOVER_MESSAGE_LIMIT)
+        self.assertIn("2026-09-14 09:20", fields["message"])
+
+    def test_calendar_note_can_fill_message_limit_exactly(self):
+        base = make_alert()
+        prefix = (
+            "Add the first slot to your calendar: "
+            "https://calendar.google.com/calendar/render?x="
+        )
+        calendar_note = prefix + "x" * (PUSHOVER_MESSAGE_LIMIT - len(prefix))
+        alert = Alert(base.watch, base.slots, base.created_at, message=calendar_note)
+        with patch(
+            "urllib.request.urlopen", return_value=JsonResponse({"status": 1})
+        ) as urlopen:
+            PushoverNotifier(self.TOKEN, self.USER).send(alert)
+        fields = self.fields(urlopen)
+        self.assertEqual(fields["message"], calendar_note)
+        self.assertEqual(fields["url"], "https://book.invalid")
+
+    def test_long_waitlist_message_is_bounded_in_characters(self):
+        alert = Alert(
+            watch=Watch("IE", "FR", "Dublin"),
+            slots=(),
+            created_at=datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc),
+            event_type="waitlist",
+            message="x" * 2000,
+        )
+        with patch(
+            "urllib.request.urlopen", return_value=JsonResponse({"status": 1})
+        ) as urlopen:
+            PushoverNotifier(self.TOKEN, self.USER).send(alert)
+        message = self.fields(urlopen)["message"]
+        self.assertLessEqual(len(message), PUSHOVER_MESSAGE_LIMIT)
+        self.assertTrue(message.endswith("…"))
 
     def test_long_digest_and_url_fit_api_limits(self):
         watch = Watch("IE", "FR", "Dublin")

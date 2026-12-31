@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from urllib.parse import parse_qs
+from unittest.mock import patch
 
 from openclaw.auth import Session, redact_url
 from openclaw.config import ConfigError, parse_config
@@ -482,13 +483,107 @@ class RedactUrlTests(unittest.TestCase):
         url = redact_url(
             f"https://{userinfo}@api.example.invalid/slots?accessToken=a1&X-Api-Key=b2"
             "&client_secret=c3&X-Amz-Signature=d4&sig=e5&PHPSESSID=f6&key=g7"
-            "&centreCode=DUB&keyword=visa"
+            "&clientKey=h8&accessKey=i9&privateKey=j10&secretKey=k11"
+            "&centreCode=DUB&centreKey=PAR&keyword=visa"
         )
-        for value in ("pw0", "a1", "b2", "c3", "d4", "e5", "f6", "g7"):
+        for value in (
+            "pw0",
+            "a1",
+            "b2",
+            "c3",
+            "d4",
+            "e5",
+            "f6",
+            "g7",
+            "h8",
+            "i9",
+            "j10",
+            "k11",
+        ):
             self.assertNotIn(value, url)
         self.assertTrue(url.startswith("https://<redacted>@api.example.invalid/slots?"))
         self.assertIn("accessToken=%3Credacted%3E", url)
-        self.assertTrue(url.endswith("&centreCode=DUB&keyword=visa"))
+        self.assertTrue(url.endswith("&centreCode=DUB&centreKey=PAR&keyword=visa"))
+
+    def test_expanded_suffix_keys_and_semicolon_parameters_are_redacted(self):
+        with patch.dict(os.environ, {"BOOKING_SECRET": "hidden-value"}):
+            config = parse_config({"watches": [{
+                "country_from": "IE", "country_to": "FR", "city": "Dublin",
+                "provider": "http-json",
+                "options": {"url": "https://example.invalid/?region=ie"
+                            ";subscription-key=${BOOKING_SECRET}"
+                            "&subscriptionKey=${BOOKING_SECRET}&centreKey=DUB"},
+            }]})
+        url = redact_url(config.watches[0].options["url"])
+        self.assertNotIn("hidden-value", url)
+        self.assertIn("subscription-key=%3Credacted%3E", url)
+        self.assertIn("subscriptionKey=%3Credacted%3E", url)
+        self.assertIn("region=ie", url)
+        self.assertIn("centreKey=DUB", url)
+
+    def test_routing_keys_are_preserved_without_exposing_other_key_parameters(self):
+        url = redact_url(
+            "https://example.invalid/?centre_key=DUB&center-key=PAR&sort_key=date"
+            "&partner_key=hidden&partner-key=hidden&partnerKey=hidden&api_key=secret"
+        )
+        self.assertIn("centre_key=DUB", url)
+        self.assertIn("center-key=PAR", url)
+        self.assertIn("sort_key=date", url)
+        self.assertIn("partner_key=%3Credacted%3E", url)
+        self.assertIn("partner-key=%3Credacted%3E", url)
+        self.assertIn("partnerKey=%3Credacted%3E", url)
+        self.assertIn("api_key=%3Credacted%3E", url)
+
+    def test_pass_parameter_is_redacted(self):
+        self.assertEqual(
+            redact_url("https://example.invalid/?pass=hidden#/book?Pass=hidden"),
+            "https://example.invalid/?pass=%3Credacted%3E#/book?Pass=%3Credacted%3E",
+        )
+
+    def test_hash_route_initial_credentials_are_redacted_after_expansion(self):
+        with patch.dict(os.environ, {"ROUTE_SECRET": "hidden-route-value"}):
+            for fragment in (
+                "/token=${ROUTE_SECRET}",
+                "!/api_key=${ROUTE_SECRET}?lang=en",
+                "/token=${ROUTE_SECRET};centreKey=DUB",
+            ):
+                with self.subTest(fragment=fragment):
+                    config = parse_config({"watches": [{
+                        "country_from": "IE", "country_to": "FR", "city": "Dublin",
+                        "provider": "http-json",
+                        "options": {"url": "https://example.invalid/#" + fragment},
+                    }]})
+                    url = redact_url(config.watches[0].options["url"])
+                    self.assertNotIn("hidden-route-value", url)
+                    self.assertIn("%3Credacted%3E", url)
+                    if "centreKey" in fragment:
+                        self.assertIn("centreKey=DUB", url)
+                    if "lang" in fragment:
+                        self.assertIn("lang=en", url)
+
+    def test_fragment_secrets_are_redacted_without_destroying_routes(self):
+        with patch.dict(os.environ, {"BOOKING_SECRET": "hidden-fragment"}):
+            config = parse_config({"watches": [{
+                "country_from": "IE", "country_to": "FR", "city": "Dublin",
+                "provider": "http-json",
+                "options": {"url": "https://example.invalid/#token=${BOOKING_SECRET}"},
+            }]})
+        self.assertEqual(
+            redact_url(config.watches[0].options["url"]),
+            "https://example.invalid/#token=%3Credacted%3E",
+        )
+        self.assertEqual(
+            redact_url("https://example.invalid/?filter=a;b=c#/book?token=hidden;centreKey=DUB"),
+            "https://example.invalid/?filter=a;b=c#/book?token=%3Credacted%3E;centreKey=DUB",
+        )
+        self.assertEqual(
+            redact_url("https://example.invalid/#/token=page;token=hidden"),
+            "https://example.invalid/#/token=%3Credacted%3E;token=%3Credacted%3E",
+        )
+        self.assertEqual(
+            redact_url("https://example.invalid/#/book;token=hidden?centreKey=DUB"),
+            "https://example.invalid/#/book;token=%3Credacted%3E?centreKey=DUB",
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover

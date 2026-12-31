@@ -5,9 +5,11 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
+from openclaw.auth import redact_url
 from openclaw.config import ConfigError, load_config, parse_config
+from openclaw.logging_utils import redact_log_text
 from openclaw.models import Slot, Watch
 from openclaw.notifiers import build_notifier
 from openclaw.providers import HttpJsonProvider, get_provider
@@ -35,6 +37,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.poll_interval, 300.0)
         self.assertEqual(config.notifiers, ({"type": "console"},))
         self.assertIsNone(config.earliest)
+        self.assertFalse(config.history_enabled)
+
+    def test_history_enabled_accepts_boolean_values(self):
+        self.assertFalse(parse_config({**BASE, "history": False}).history_enabled)
+        self.assertTrue(parse_config({**BASE, "history": True}).history_enabled)
+
+    def test_history_enabled_rejects_non_boolean_values(self):
+        for value in (None, 0, 1, "true", "false", [], {}):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                ConfigError, "'history' must be true or false"
+            ):
+                parse_config({**BASE, "history": value})
 
     def test_date_window(self):
         config = parse_config({**BASE, "earliest": "2026-09-01", "latest": "2026-12-31"})
@@ -165,6 +179,58 @@ class ConfigTests(unittest.TestCase):
                     }
                 )
 
+    def test_waitlist_config_validation_is_offline(self):
+        base = {**BASE["watches"][0], "mode": "waitlist"}
+        invalid = (
+            ("mock", {}),
+            ("mock", {"waitlist": {}}),
+            ("mock", {"waitlist": {"open": True, "position": "first"}}),
+            ("http-json", {}),
+            ("http-json", {"waitlist": []}),
+            ("http-json", {"waitlist": {"open_key": ""}}),
+            ("http-json", {"waitlist": {"open_key": "list..open"}}),
+            ("http-json", {"waitlist": {"open_key": "open", "position_key": 7}}),
+        )
+        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+            for provider, options in invalid:
+                with self.subTest(provider=provider, options=options):
+                    with self.assertRaises(ConfigError):
+                        parse_config(
+                            {"watches": [{**base, "provider": provider, "options": options}]}
+                        )
+            for provider, options in (
+                ("mock", {"waitlist": {"open": False, "position": 0}}),
+                ("HTTP-JSON", {"waitlist": {"open_key": "list.open"}}),
+                ("private-provider", {}),
+            ):
+                with self.subTest(provider=provider):
+                    parse_config(
+                        {"watches": [{**base, "provider": provider, "options": options}]}
+                    )
+
+    def test_builtin_slot_adapters_reject_waitlist_config(self):
+        for provider in ("vfs-global", "tlscontact", "bls-international", "VISAMETRIC"):
+            with self.subTest(provider=provider), self.assertRaisesRegex(
+                ConfigError, "does not support waitlist mode"
+            ):
+                parse_config(
+                    {"watches": [{**BASE["watches"][0], "provider": provider, "mode": "waitlist"}]}
+                )
+
+    def test_validate_config_rejects_bad_waitlist_without_network(self):
+        from openclaw.cli import EXIT_CONFIG_ERROR, main
+
+        watch = {
+            **BASE["watches"][0], "provider": "http-json", "mode": "waitlist",
+            "options": {"url": "https://example.invalid", "waitlist": {}},
+        }
+        with patch.object(Path, "read_text", return_value=json.dumps({"watches": [watch]})):
+            with patch("urllib.request.urlopen", side_effect=AssertionError("network")) as request:
+                self.assertEqual(
+                    main(["--config", "unused.json", "--validate-config"]), EXIT_CONFIG_ERROR
+                )
+                request.assert_not_called()
+
     def test_rejects_bad_poll_interval(self):
         with self.assertRaises(ConfigError):
             parse_config({**BASE, "poll_interval": 0})
@@ -180,6 +246,187 @@ class ConfigTests(unittest.TestCase):
         finally:
             del os.environ["OPENCLAW_TEST_HOOK"]
         self.assertEqual(config.notifiers[0]["url"], "https://hooks.example.invalid/abc")
+
+    def test_url_query_and_fragment_env_values_are_encoded(self):
+        secret = "a&b=c#d+e /%"
+        encoded = "a%26b%3Dc%23d%2Be%20%2F%25"
+        with patch.dict(os.environ, {"OPENCLAW_TEST_URL_VALUE": secret}):
+            watch = {
+                **BASE["watches"][0],
+                "provider": "http-json",
+                "options": {
+                    "url": (
+                        "https://api.example.invalid/slots?token=${OPENCLAW_TEST_URL_VALUE}"
+                        "#/slots?return=${OPENCLAW_TEST_URL_VALUE}"
+                    ),
+                    "query": {"token": "${OPENCLAW_TEST_URL_VALUE}"},
+                    "headers": {"X-Token": "${OPENCLAW_TEST_URL_VALUE}"},
+                },
+            }
+            config = parse_config({"watches": [watch]})
+
+        self.assertEqual(
+            config.watches[0].options["url"],
+            f"https://api.example.invalid/slots?token={encoded}#/slots?return={encoded}",
+        )
+        self.assertEqual(
+            config.watches[0].options["query"]["token"], secret
+        )
+        self.assertEqual(config.watches[0].options["headers"]["X-Token"], secret)
+
+        with patch.dict(os.environ, {"OPENCLAW_TEST_URL_VALUE": secret}):
+            watch["options"] = {
+                "url": "https://api.example.invalid/slots#token=${OPENCLAW_TEST_URL_VALUE}"
+            }
+            fragment_config = parse_config({"watches": [watch]})
+        self.assertEqual(
+            fragment_config.watches[0].options["url"],
+            f"https://api.example.invalid/slots#token={encoded}",
+        )
+
+    def test_whole_url_env_placeholder_expands_without_encoding(self):
+        url = "https://api.example.invalid/slots?token=a&mode=full#tab"
+        with patch.dict(os.environ, {"OPENCLAW_TEST_FULL_URL": url}):
+            watch = {
+                **BASE["watches"][0],
+                "provider": "http-json",
+                "options": {"url": "${OPENCLAW_TEST_FULL_URL}"},
+            }
+            config = parse_config({"watches": [watch]})
+        self.assertEqual(config.watches[0].options["url"], url)
+
+    def test_fragment_route_parameters_encode_values_and_expand_keys(self):
+        with patch.dict(
+            os.environ,
+            {
+                "OPENCLAW_TEST_ROUTE_TOKEN": "a&b=c",
+                "OPENCLAW_TEST_ROUTE_KEY": "lang",
+            },
+        ):
+            watch = {
+                **BASE["watches"][0],
+                "provider": "http-json",
+                "options": {
+                    "url": (
+                        "https://api.example.invalid/slots"
+                        "#/book;token=${OPENCLAW_TEST_ROUTE_TOKEN}"
+                        "?${OPENCLAW_TEST_ROUTE_KEY}=en"
+                    )
+                },
+            }
+            config = parse_config({"watches": [watch]})
+
+        self.assertEqual(
+            config.watches[0].options["url"],
+            "https://api.example.invalid/slots#/book;token=a%26b%3Dc?lang=en",
+        )
+
+    def test_expanded_sensitive_values_remain_single_and_are_redacted(self):
+        token = "credential&suffix=secret#fragment-secret"
+        with patch.dict(os.environ, {"OPENCLAW_TEST_SENSITIVE_TOKEN": token}):
+            watch = {
+                **BASE["watches"][0],
+                "provider": "http-json",
+                "options": {
+                    "url": (
+                        "https://api.example.invalid/slots"
+                        "?token=${OPENCLAW_TEST_SENSITIVE_TOKEN}"
+                        "#/book;auth=${OPENCLAW_TEST_SENSITIVE_TOKEN}?lang=en"
+                    )
+                },
+            }
+            config = parse_config({"watches": [watch]})
+
+        expanded_url = config.watches[0].options["url"]
+        parsed = urlsplit(expanded_url)
+        self.assertEqual(parse_qsl(parsed.query), [("token", token)])
+        route, fragment_query = parsed.fragment.split("?", 1)
+        self.assertEqual(
+            parse_qsl(route.split(";", 1)[1]), [("auth", token)]
+        )
+        self.assertEqual(parse_qsl(fragment_query), [("lang", "en")])
+        for safe_url in (redact_url(expanded_url), redact_log_text(expanded_url)):
+            self.assertNotIn(token, safe_url)
+            self.assertNotIn("suffix=secret", safe_url)
+            self.assertNotIn("fragment-secret", safe_url)
+
+    def test_semicolon_joined_placeholders_stay_inside_their_value(self):
+        suffix = "&extra=private-marker;more=x#y"
+        template = "${OPENCLAW_TEST_PREFIX};${OPENCLAW_TEST_SUFFIX}"
+        with patch.dict(
+            os.environ,
+            {"OPENCLAW_TEST_PREFIX": "head", "OPENCLAW_TEST_SUFFIX": suffix},
+        ):
+            watch = {
+                **BASE["watches"][0],
+                "provider": "http-json",
+                "options": {
+                    "url": (
+                        f"https://api.example.invalid/slots?token={template}"
+                        f"#/book;auth={template}?pass={template}"
+                    )
+                },
+            }
+            config = parse_config({"watches": [watch]})
+
+        expanded_url = config.watches[0].options["url"]
+        value = "head;%26extra%3Dprivate-marker%3Bmore%3Dx%23y"
+        self.assertEqual(
+            expanded_url,
+            f"https://api.example.invalid/slots?token={value}"
+            f"#/book;auth={value}?pass={value}",
+        )
+        for safe_url in (redact_url(expanded_url), redact_log_text(expanded_url)):
+            self.assertNotIn("private-marker", safe_url)
+
+    def test_url_and_relative_path_templates_expand_outside_query_values(self):
+        secret = "a&b=c"
+        with patch.dict(
+            os.environ,
+            {
+                "OPENCLAW_TEST_HOST": "api.example.invalid",
+                "OPENCLAW_TEST_PATH": "open/slots",
+                "OPENCLAW_TEST_ROUTE": "booking/step",
+                "OPENCLAW_TEST_VALUE": secret,
+            },
+        ):
+            watch = {
+                **BASE["watches"][0],
+                "provider": "http-json",
+                "options": {
+                    "url": (
+                        "https://${OPENCLAW_TEST_HOST}/api/${OPENCLAW_TEST_PATH}"
+                        "?token=${OPENCLAW_TEST_VALUE}"
+                        "#/slots/${OPENCLAW_TEST_ROUTE}?return=${OPENCLAW_TEST_VALUE}"
+                    ),
+                    "availability_path": (
+                        "/availability/${OPENCLAW_TEST_PATH}"
+                        "?token=${OPENCLAW_TEST_VALUE}"
+                    ),
+                    "booking_path": (
+                        "/book/${OPENCLAW_TEST_PATH}?token=${OPENCLAW_TEST_VALUE}"
+                    ),
+                    "auth": {
+                        "type": "form",
+                        "login_url": "https://auth.example.invalid/login",
+                        "fields": {"username": "${OPENCLAW_TEST_VALUE}"},
+                    },
+                },
+            }
+            config = parse_config({"watches": [watch]})
+
+        options = config.watches[0].options
+        self.assertEqual(
+            options["url"],
+            "https://api.example.invalid/api/open/slots"
+            "?token=a%26b%3Dc#/slots/booking/step?return=a%26b%3Dc",
+        )
+        self.assertEqual(
+            options["availability_path"],
+            "/availability/open/slots?token=a%26b%3Dc",
+        )
+        self.assertEqual(options["booking_path"], "/book/open/slots?token=a%26b%3Dc")
+        self.assertEqual(options["auth"]["fields"]["username"], secret)
 
     def test_telegram_notifier_env_expansion(self):
         import os
